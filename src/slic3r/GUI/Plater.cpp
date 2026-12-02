@@ -19096,7 +19096,7 @@ static bool refresh_helio_supported_data(wxWindow* parent)
 
 // ===========================================================================
 // V2 PATH: Single material_id, uses HelioMixedFilamentDialog for mixed types
-// Used when helio_multimaterial_enabled feature flag is OFF
+// Legacy single-material path; no longer called (multi-material V3 is the only path)
 // ===========================================================================
 static constexpr int HELIO_SUPPORT_DATA_REFRESHED = -2;
 
@@ -19530,7 +19530,7 @@ int Plater::priv::update_helio_background_process_v2_once(std::string& printer_i
 
 // ===========================================================================
 // V3 PATH: Per-slot materials[], nozzle mapping, createGcodeV3
-// Used when helio_multimaterial_enabled feature flag is ON
+// The Helio path (multi-material V3)
 // ===========================================================================
 int Plater::priv::update_helio_background_process(std::string& printer_id,
                                                    std::vector<HelioQuery::MaterialInput>& materials,
@@ -20246,8 +20246,13 @@ void Plater::priv::on_helio_process(const PartPlate* expected_plate)
     std::string helio_api_url = Slic3r::HelioQuery::get_helio_api_url();
     std::string helio_api_key = Slic3r::HelioQuery::get_helio_pat();
 
-    // Check feature flag: multi-material V3 enabled?
-    bool multimaterial_enabled = (wxGetApp().app_config->get("helio_multimaterial_enabled") == "true");
+    // Multi-material (V3) is the only Helio path. It used to sit behind the
+    // "Experimental: Enable multi-material support" checkbox (helio_multimaterial_enabled),
+    // which had no default and so read as off, sending most users down the V2
+    // single-material path; it is now mainstream, so the checkbox is gone.
+    // update_helio_background_process_v2() and the V2 init() overload are no longer
+    // reached and can be removed separately.
+    const bool multimaterial_enabled = true;
 
     std::string printer_id;
     std::string material_id;  // V2 path
