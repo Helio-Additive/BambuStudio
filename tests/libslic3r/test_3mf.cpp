@@ -141,6 +141,8 @@ TEST_CASE("Bambu 3MF keeps annotated preview separate from printer payload", "[3
 {
     namespace fs = boost::filesystem;
     const bool with_preview = GENERATE(false, true);
+    // The 3MF sent to the printer leaves out the preview.
+    const bool printer_bundle = GENERATE(false, true);
     const fs::path dir = fs::temp_directory_path() / fs::unique_path("helio-3mf-%%%%-%%%%");
     fs::create_directories(dir);
     struct Cleanup {
@@ -170,6 +172,8 @@ TEST_CASE("Bambu 3MF keeps annotated preview separate from printer payload", "[3
     params.config = &config;
     params.plate_data_list = {&plate};
     params.strategy = SaveStrategy::WithGcode | SaveStrategy::SkipModel | SaveStrategy::SkipAuxiliary | SaveStrategy::Silence;
+    if (printer_bundle)
+        params.strategy = params.strategy | SaveStrategy::SkipPreviewGcode;
     REQUIRE(store_bbs_3mf(params));
 
     mz_zip_archive zip{};
@@ -188,7 +192,7 @@ TEST_CASE("Bambu 3MF keeps annotated preview separate from printer payload", "[3
     };
     CHECK(read_member("Metadata/plate_1.gcode") == printable);
     const auto metadata = read_member("Metadata/model_settings.config");
-    if (with_preview) {
+    if (with_preview && !printer_bundle) {
         CHECK(read_member("Metadata/plate_1.gcode.preview") == preview);
     } else {
         CHECK(mz_zip_reader_locate_file(&zip, "Metadata/plate_1.gcode.preview", nullptr, 0) < 0);
@@ -196,6 +200,7 @@ TEST_CASE("Bambu 3MF keeps annotated preview separate from printer payload", "[3
     // The preview is found by its entry name; it has no metadata key.
     CHECK(metadata.find("helio_preview_gcode_file") == std::string::npos);
     CHECK(metadata.find(".gcode.preview") == std::string::npos);
+    CHECK((read_member("[Content_Types].xml").find("Extension=\"preview\"") == std::string::npos) == printer_bundle);
     CHECK(metadata.find("key=\"gcode_file\" value=\"Metadata/plate_1.gcode\"") != std::string::npos);
 
     Model imported_model;

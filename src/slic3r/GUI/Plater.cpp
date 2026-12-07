@@ -29590,7 +29590,7 @@ int Plater::send_gcode(int plate_idx, Export3mfProgressFn proFn)
         strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh | SaveStrategy::WithGcode | SaveStrategy::SkipAuxiliary;
 #endif
 
-    result = export_3mf(p->m_print_job_data._3mf_path, strategy, plate_idx, proFn);
+    result = export_3mf(p->m_print_job_data._3mf_path, strategy | SaveStrategy::SkipPreviewGcode, plate_idx, proFn);
 
     return result;
 }

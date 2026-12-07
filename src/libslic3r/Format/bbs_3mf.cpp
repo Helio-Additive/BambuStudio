@@ -6697,6 +6697,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         bool m_skip_static{ false };        // not save mesh and other big static contents
         bool m_from_backup_save{ false };   // the object save is from backup store
         bool m_split_model { false };       // save object per file with Production Extention
+        bool m_save_preview_gcode { false };
         bool m_save_gcode { false };        // whether to save gcode for normal save
         bool m_skip_model { false };        // skip model when exporting .gcode.3mf
         bool m_skip_auxiliary { false };    // skip normal axuiliary files
@@ -6798,6 +6799,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_skip_static = store_params.strategy & SaveStrategy::SkipStatic;
         m_split_model = store_params.strategy & SaveStrategy::SplitModel;
         m_save_gcode = store_params.strategy & SaveStrategy::WithGcode;
+        m_save_preview_gcode = m_save_gcode && !(store_params.strategy & SaveStrategy::SkipPreviewGcode);
         m_skip_model  = store_params.strategy & SaveStrategy::SkipModel;
         m_skip_auxiliary = store_params.strategy & SaveStrategy::SkipAuxiliary;
         m_share_mesh       = store_params.strategy & SaveStrategy::ShareMesh;
@@ -7413,7 +7415,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         stream << " <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/>\n";
         stream << " <Default Extension=\"png\" ContentType=\"image/png\"/>\n";
         stream << " <Default Extension=\"gcode\" ContentType=\"text/x.gcode\"/>\n";
-        if (m_save_gcode)
+        if (m_save_preview_gcode)
             stream << " <Default Extension=\"preview\" ContentType=\"application/octet-stream\"/>\n";
         stream << "</Types>";
 
@@ -9486,7 +9488,7 @@ bool _BBS_3MF_Exporter::_add_gcode_file_to_archive(mz_zip_archive& archive, cons
         }
     });
 
-    if (result) {
+    if (result && m_save_preview_gcode) {
         for (const PlateData* plate : plate_data_list2) {
             if (!plate->preview_gcode_file.empty() &&
                 !_add_file_to_archive(archive, plate->gcode_file + PREVIEW_GCODE_EXTENSION, plate->preview_gcode_file))

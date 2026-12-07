@@ -175,6 +175,8 @@ enum class SaveStrategy
     SkipAuxiliary       = 1 << 9,
     UseLoadedId         = 1 << 10,
     ShareMesh           = 1 << 11,
+    // Same bit as OrcaSlicer. 1 << 12 is part of SplitModel.
+    SkipPreviewGcode    = 1 << 15,
 
     SplitModel = 0x1000 | ProductionExt,
     Encrypted  = SecureContentExt | SplitModel,
