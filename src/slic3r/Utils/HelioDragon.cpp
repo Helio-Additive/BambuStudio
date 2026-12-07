@@ -2529,10 +2529,11 @@ void HelioBackgroundProcess::helio_threaded_process_start(std::mutex&           
     set_state(STATE_RUNNING);
 
     std::unique_lock<std::mutex> slicing_lck(slicing_mutex);
-    slicing_condition.wait(slicing_lck, [this, &slicing_state]() {
-        return slicing_state == BackgroundSlicingProcess::STATE_FINISHED || slicing_state == BackgroundSlicingProcess::STATE_CANCELED ||
-               slicing_state == BackgroundSlicingProcess::STATE_IDLE;
-    });
+    // Cancellation uses a separate mutex, so check it periodically while waiting for slicing.
+    while (!was_canceled() && slicing_state != BackgroundSlicingProcess::STATE_FINISHED &&
+           slicing_state != BackgroundSlicingProcess::STATE_CANCELED && slicing_state != BackgroundSlicingProcess::STATE_IDLE) {
+        slicing_condition.wait_for(slicing_lck, std::chrono::milliseconds(100));
+    }
     slicing_lck.unlock();
 
     if ((slicing_state == BackgroundSlicingProcess::STATE_FINISHED || slicing_state == BackgroundSlicingProcess::STATE_IDLE) &&

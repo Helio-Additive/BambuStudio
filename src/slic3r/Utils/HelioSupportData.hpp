@@ -168,6 +168,8 @@ public:
     using RetrySleeper = SupportDataCatalogStore::RetrySleeper;
     using Logger       = SupportDataCatalogStore::Logger;
 
+    // A forced refresh for the source that is already loading returns false but is
+    // not dropped: run() starts it when the load in flight ends.
     bool try_begin(const std::string& api_url, const std::string& api_key, bool force_refresh = false,
                    std::uint64_t* generation = nullptr);
     bool run(std::uint64_t generation, const PageFetcher& fetcher,
@@ -179,13 +181,15 @@ public:
 
 private:
     bool is_active_locked(std::uint64_t generation) const noexcept;
-    void fail_active(std::uint64_t generation, std::string error);
+    // Returns true when a queued forced refresh replaces the failure: run() must load again.
+    bool fail_active(std::uint64_t generation, std::string error);
 
     mutable std::mutex         m_mutex;
     std::string                m_api_url;
     std::string                m_api_key;
     std::uint64_t              m_generation{0};
     bool                       m_loading{false};
+    bool                       m_pending_refresh{false};
     SupportDataCatalogPairView m_view;
 };
 

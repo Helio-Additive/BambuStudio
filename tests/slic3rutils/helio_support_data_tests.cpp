@@ -724,3 +724,96 @@ TEST_CASE("Helio support catalog pair invalidation drops the data and revokes a 
     REQUIRE(coordinator.run(coordinator.active_generation(), source_a));
     REQUIRE(coordinator.view().availability == SupportDataAvailability::Usable);
 }
+
+TEST_CASE("Helio support catalog pair queues a forced refresh behind a load in flight", "[Helio][SupportData]")
+{
+    using namespace Slic3r;
+
+    SECTION("the queued refresh runs after the load and the view stays Loading between them")
+    {
+        SupportDataCatalogPairCoordinator coordinator;
+        int walks = 0;
+        bool second_walk_saw_loading_with_first_data = false;
+
+        REQUIRE(coordinator.try_begin("A", "key-A"));
+        const auto generation = coordinator.active_generation();
+        REQUIRE(coordinator.run(generation, [&](SupportDataCatalogKind kind, int) {
+            if (kind == SupportDataCatalogKind::Printers) {
+                ++walks;
+                if (walks == 1) {
+                    // A normal request is still dropped. A forced one is queued.
+                    REQUIRE_FALSE(coordinator.try_begin("A", "key-A"));
+                    REQUIRE_FALSE(coordinator.try_begin("A", "key-A", true));
+                    REQUIRE(coordinator.active_generation() == generation);
+                } else {
+                    const auto between = coordinator.view();
+                    second_walk_saw_loading_with_first_data =
+                        between.printers_state == SupportDataLoadState::Loading &&
+                        between.materials_state == SupportDataLoadState::Loading &&
+                        between.availability == SupportDataAvailability::Usable &&
+                        (*between.printers)[0].id == "printer-1";
+                }
+                return printer_page(1, 1, false, {{"printer-" + std::to_string(walks), "P"}});
+            }
+            return material_page(1, 1, false, {{"material-" + std::to_string(walks), "M"}});
+        }));
+
+        REQUIRE(walks == 2);
+        REQUIRE(second_walk_saw_loading_with_first_data);
+        const auto ready = coordinator.view();
+        REQUIRE(ready.printers_state == SupportDataLoadState::Ready);
+        REQUIRE(ready.materials_state == SupportDataLoadState::Ready);
+        REQUIRE((*ready.printers)[0].id == "printer-2");
+        REQUIRE((*ready.materials)[0].id == "material-2");
+        // The queue is empty again: a normal request is not needed, a forced one starts.
+        REQUIRE_FALSE(coordinator.try_begin("A", "key-A"));
+        REQUIRE(coordinator.try_begin("A", "key-A", true));
+    }
+
+    SECTION("the queued refresh replaces a failed load")
+    {
+        SupportDataCatalogPairCoordinator coordinator;
+        int walks = 0;
+
+        REQUIRE(coordinator.try_begin("A", "key-A"));
+        REQUIRE(coordinator.run(coordinator.active_generation(), [&](SupportDataCatalogKind kind, int) {
+            if (kind == SupportDataCatalogKind::Materials)
+                return material_page(1, 1, false, {{"material-A", "material-A"}});
+            if (++walks == 1) {
+                REQUIRE_FALSE(coordinator.try_begin("A", "key-A", true));
+                return SupportDataHttpResponse{403, "forbidden", {}, "trace"};
+            }
+            REQUIRE(coordinator.view().printers_state == SupportDataLoadState::Loading);
+            return printer_page(1, 1, false, {{"printer-A", "printer-A"}});
+        }));
+
+        REQUIRE(walks == 2);
+        REQUIRE(coordinator.view().availability == SupportDataAvailability::Usable);
+        REQUIRE(coordinator.view().printers_last_error.empty());
+    }
+
+    SECTION("a changed source supersedes the load and its queue")
+    {
+        SupportDataCatalogPairCoordinator coordinator;
+        int walks = 0;
+
+        REQUIRE(coordinator.try_begin("A", "key-A"));
+        const auto generation_a = coordinator.active_generation();
+        REQUIRE_FALSE(coordinator.try_begin("A", "key-A", true));
+        REQUIRE(coordinator.try_begin("A", "key-B", true));
+        REQUIRE_FALSE(coordinator.run(generation_a, [&](SupportDataCatalogKind, int) {
+            ++walks;
+            return SupportDataHttpResponse{403, "forbidden", {}, "trace"};
+        }));
+        REQUIRE(walks == 0);
+
+        REQUIRE(coordinator.run(coordinator.active_generation(), [&](SupportDataCatalogKind kind, int) {
+            if (kind == SupportDataCatalogKind::Printers) {
+                ++walks;
+                return printer_page(1, 1, false, {{"printer-B", "printer-B"}});
+            }
+            return material_page(1, 1, false, {{"material-B", "material-B"}});
+        }));
+        REQUIRE(walks == 1);
+    }
+}
