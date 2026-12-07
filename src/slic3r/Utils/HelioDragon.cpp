@@ -15,6 +15,7 @@
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/LocalesUtils.hpp"
+#include "libslic3r/Utils.hpp"
 #include "../GUI/PartPlate.hpp"
 #include "../GUI/GUI_App.hpp"
 #include "../GUI/Event.hpp"
@@ -47,6 +48,9 @@ constexpr int HELIO_CREATE_MAX_ATTEMPTS = 4;
 constexpr int HELIO_UPLOAD_MAX_ATTEMPTS = 4;
 constexpr int HELIO_MAX_POLL_BACKOFF_SECONDS = 30;
 constexpr int HELIO_MAX_TRANSIENT_POLL_FAILURES = 60;
+constexpr int HELIO_DOWNLOAD_MAX_ATTEMPTS = 7;
+constexpr int HELIO_DOWNLOAD_INACTIVITY_TIMEOUT_SECONDS = 180;
+constexpr size_t HELIO_DOWNLOAD_PROGRESS_STEP_BYTES = 16 * 1024 * 1024;
 
 struct HelioPrintPriorityCacheState
 {
@@ -3023,52 +3027,142 @@ void HelioBackgroundProcess::save_downloaded_gcodes_and_load_preview(
     if (!is_action_current(action_generation))
         return;
 
-    auto download = [this, action_generation](const std::string& url, const std::string& destination, const char* variant) {
+    auto post_status = [action_generation](int progress, const std::string& message) {
+        Slic3r::PrintBase::SlicingStatus status(progress, message);
+        status.is_helio = true;
+        auto* evt = new Slic3r::SlicingStatusEvent(GUI::EVT_SLICING_UPDATE, 0, status);
+        evt->generation = action_generation;
+        wxQueueEvent(GUI::wxGetApp().plater(), evt);
+    };
+
+    // Streams one file into a generation-scoped ".part" file next to the destination and publishes it with a rename.
+    // The overall progress moves from progress_begin to progress_end.
+    auto download = [this, action_generation, &post_status](const std::string& url, const std::string& destination, const char* variant,
+                                                            int progress_begin, int progress_end) {
+        const std::string partial_path = destination + "." + std::to_string(action_generation) + ".part";
+        auto remove_partial_file = [&partial_path]() {
+            boost::system::error_code ec;
+            boost::filesystem::remove(partial_path, ec);
+            if (ec)
+                BOOST_LOG_TRIVIAL(warning) << "Could not remove partial Helio GCode download: " << ec.message();
+        };
+
         unsigned response_status = 0;
-        std::string downloaded_gcode;
         std::string response_error;
         int number_of_attempts = 0;
-        const int max_attempts = 7;
         int number_of_seconds_till_next_attempt = 0;
+        int reported_progress = progress_begin;
 
         while (response_status != 200 && !was_canceled() && is_action_current(action_generation)) {
             if (number_of_seconds_till_next_attempt <= 0) {
-                auto http = Http::get(url);
-                http.on_complete([&](std::string body, unsigned status) {
-                        response_status = status;
-                        if (status == 200)
-                            downloaded_gcode = std::move(body);
-                        else
-                            response_error = (boost::format("status: %1%, error: %2%") % status % body).str();
-                    })
-                    .on_error([&](std::string body, std::string error, unsigned status) {
-                        response_status = status;
-                        response_error = (boost::format("status: %1%, error: %2%") % status % (error.empty() ? body : error)).str();
-                    })
-                    .timeout_connect(20)
-                    .timeout_max(100)
-                    .on_progress([this, action_generation](Http::Progress, bool& cancel) {
-                        cancel = was_canceled() || !is_action_current(action_generation);
-                    })
-                    .perform_sync();
+                response_status = 0;
+                response_error.clear();
+                bool inactivity_timeout = false;
+                // Local file errors and the response size limit do not go away with a retry.
+                bool terminal_error = false;
+                size_t last_downloaded = 0;
+                size_t last_reported_bytes = 0;
+                int last_reported_step = -1;
+                auto last_new_byte_at = std::chrono::steady_clock::now();
+
+                try {
+                    auto http = Http::get(url);
+                    http.save_response_to_file(partial_path)
+                        .on_complete([&](std::string, unsigned status) {
+                            response_status = status;
+                            if (status != 200)
+                                response_error = (boost::format("Unexpected HTTP status %1%") % status).str();
+                        })
+                        .on_error([&](std::string body, std::string error, unsigned status) {
+                            response_status = status;
+                            response_error = (boost::format("status: %1%, error: %2%") % status % (error.empty() ? body : error)).str();
+                            terminal_error = error.find("HTTP response file") != std::string::npos ||
+                                             error.find("HTTP response to file") != std::string::npos ||
+                                             error.find("HTTP body data size exceeded") != std::string::npos;
+                        })
+                        .timeout_connect(20)
+                        .on_progress([&](Http::Progress progress, bool& cancel) {
+                            cancel = was_canceled() || !is_action_current(action_generation);
+                            if (cancel)
+                                return;
+
+                            // No total time limit: abort only when the byte count stops changing.
+                            const auto now = std::chrono::steady_clock::now();
+                            if (progress.dlnow != last_downloaded) {
+                                last_downloaded = progress.dlnow;
+                                last_new_byte_at = now;
+                            } else if (now - last_new_byte_at >= std::chrono::seconds(HELIO_DOWNLOAD_INACTIVITY_TIMEOUT_SECONDS)) {
+                                inactivity_timeout = true;
+                                cancel = true;
+                                return;
+                            }
+
+                            if (progress.dltotal > 0) {
+                                const double fraction = std::min(1.0, static_cast<double>(progress.dlnow) / progress.dltotal);
+                                const int step = static_cast<int>((progress_end - progress_begin) * fraction);
+                                if (step != last_reported_step) {
+                                    last_reported_step = step;
+                                    reported_progress = std::max(reported_progress, progress_begin + step);
+                                    post_status(reported_progress, (boost::format("Helio: Downloading %1% GCode (%2%%%)") %
+                                                                    variant % static_cast<int>(100 * fraction)).str());
+                                }
+                            } else if (progress.dlnow >= last_reported_bytes + HELIO_DOWNLOAD_PROGRESS_STEP_BYTES) {
+                                last_reported_bytes = progress.dlnow;
+                                post_status(reported_progress, (boost::format("Helio: Downloading %1% GCode (%2% MiB received)") %
+                                                                variant % (progress.dlnow / (1024 * 1024))).str());
+                            }
+                        })
+                        .perform_sync();
+                } catch (const std::exception& e) {
+                    terminal_error = true;
+                    response_error = e.what();
+                }
 
                 if (was_canceled() || !is_action_current(action_generation))
                     break;
 
+                if (inactivity_timeout)
+                    response_error = (boost::format("No download progress for %1% seconds") % HELIO_DOWNLOAD_INACTIVITY_TIMEOUT_SECONDS).str();
+                else if (response_status == 0 && response_error.empty())
+                    response_error = "Download ended without an HTTP response";
+
                 if (response_status == 200) {
-                    response_error.clear();
-                    break;
+                    // Http closed the partial file before perform_sync() returned. A failure from here on is a local file error.
+                    terminal_error = true;
+                    boost::system::error_code size_error;
+                    const boost::uintmax_t downloaded_size = boost::filesystem::file_size(partial_path, size_error);
+                    if (size_error || downloaded_size == 0) {
+                        response_error = "Helio returned an empty GCode file";
+                    } else {
+                        bool stale = false;
+                        std::error_code rename_error;
+                        {
+                            // Serialize the generation check with begin_action()/stop() so a stale run
+                            // cannot overwrite the output of the current action.
+                            std::lock_guard<std::mutex> lock(m_mutex);
+                            stale = action_generation != m_action_generation;
+                            if (!stale)
+                                rename_error = Slic3r::rename_file(partial_path, destination);
+                        }
+                        if (stale)
+                            break;
+                        if (!rename_error) {
+                            BOOST_LOG_TRIVIAL(info) << "Helio " << variant << " GCode download completed: bytes=" << downloaded_size;
+                            break;
+                        }
+                        response_error = (boost::format("Could not save %1% GCode to %2%") % variant % destination).str();
+                    }
                 }
 
+                remove_partial_file();
+                if (terminal_error)
+                    break;
+
                 ++number_of_attempts;
-                Slic3r::PrintBase::SlicingStatus status(80, (boost::format("Helio: Could not download %1% GCode. Attempts left %2%") %
-                                                             variant % (max_attempts - number_of_attempts)).str());
-                status.is_helio = true;
-                auto* evt = new Slic3r::SlicingStatusEvent(GUI::EVT_SLICING_UPDATE, 0, status);
-                evt->generation = helio_worker_generation;
-                wxQueueEvent(GUI::wxGetApp().plater(), evt);
-                if (number_of_attempts >= max_attempts) {
-                    response_error = "Max attempts reached but file was not found";
+                post_status(reported_progress, (boost::format("Helio: Could not download %1% GCode. Attempts left %2%") %
+                                                variant % (HELIO_DOWNLOAD_MAX_ATTEMPTS - number_of_attempts)).str());
+                if (number_of_attempts >= HELIO_DOWNLOAD_MAX_ATTEMPTS) {
+                    response_error = "Max download attempts reached. Last error: " + response_error;
                     break;
                 }
                 number_of_seconds_till_next_attempt = number_of_attempts * 5;
@@ -3081,32 +3175,26 @@ void HelioBackgroundProcess::save_downloaded_gcodes_and_load_preview(
             }
         }
 
-        if (!response_error.empty() || was_canceled() || !is_action_current(action_generation))
+        if (!response_error.empty() || was_canceled() || !is_action_current(action_generation)) {
+            remove_partial_file();
             return response_error.empty() ? std::string("Download canceled") : response_error;
-
-        if (downloaded_gcode.empty()) return std::string("Helio returned an empty GCode file");
-        wxFile file(wxString::FromUTF8(destination), wxFile::write);
-        if (!file.IsOpened() || file.Write(downloaded_gcode.data(), downloaded_gcode.size()) != downloaded_gcode.size())
-            return (boost::format("Could not save %1% GCode to %2%") % variant % destination).str();
-        if (!file.Close()) return std::string("Could not close downloaded GCode file");
+        }
         return std::string();
     };
 
+    // The downloads take 80-94 %, split between the two files when both are downloaded.
+    const bool has_printable = !printable_download_url.empty();
     std::string response_error;
-    if (!printable_download_url.empty())
-        response_error = download(printable_download_url, printable_gcode_path, "printable");
+    if (has_printable)
+        response_error = download(printable_download_url, printable_gcode_path, "printable", 80, 87);
     if (response_error.empty())
-        response_error = download(preview_download_url, preview_gcode_path, "thermal preview");
+        response_error = download(preview_download_url, preview_gcode_path, "thermal preview", has_printable ? 87 : 80, 94);
 
     if (!is_action_current(action_generation))
         return;
 
     if (response_error.empty() && !was_canceled()) {
-        Slic3r::PrintBase::SlicingStatus status(100, _u8L("Helio: GCode downloaded successfully"));
-        status.is_helio = true;
-        auto* evt = new Slic3r::SlicingStatusEvent(GUI::EVT_SLICING_UPDATE, 0, status);
-        evt->generation = helio_worker_generation;
-        wxQueueEvent(GUI::wxGetApp().plater(), evt);
+        post_status(95, _u8L("Helio: GCode downloaded, loading preview"));
         load_helio_file_to_viewer(preview_gcode_path, printable_gcode_path, tmp_path, rating_data);
     } else {
         set_state(STATE_CANCELED);
@@ -3120,15 +3208,36 @@ void HelioBackgroundProcess::save_downloaded_gcodes_and_load_preview(
 
 void HelioBackgroundProcess::load_helio_file_to_viewer(std::string file_path, std::string printable_path, std::string tmp_path, HelioQuery::RatingData rating_data)
 {
-    if (!is_action_current(helio_worker_generation)) {
+    const std::uint64_t action_generation = helio_worker_generation;
+    if (was_canceled() || !is_action_current(action_generation)) {
         return;
     }
     m_gcode_processor.set_xy_offset(m_source_origin(0), m_source_origin(1));
     if (m_source_nozzle_group)
         m_gcode_processor.initialize_from_context(m_source_nozzle_group);
-    m_gcode_processor.process_file(file_path);
+    try {
+        m_gcode_processor.process_file(file_path, [this, action_generation]() {
+            if (was_canceled() || !is_action_current(action_generation))
+                throw Slic3r::CanceledException();
+        });
+    } catch (const Slic3r::CanceledException&) {
+        if (is_action_current(action_generation))
+            set_state(STATE_CANCELED);
+        return;
+    } catch (const std::exception& e) {
+        if (!is_action_current(action_generation))
+            return;
+        set_state(STATE_CANCELED);
+        BOOST_LOG_TRIVIAL(error) << "Helio GCode preview loading failed: " << e.what();
+        Slic3r::HelioCompletionEvent* evt = new Slic3r::HelioCompletionEvent(
+            GUI::EVT_HELIO_PROCESSING_COMPLETED, 0, "", "", false,
+            _u8L("Helio: Failed to load GCode preview") + "\n" + e.what());
+        evt->generation = action_generation;
+        wxQueueEvent(GUI::wxGetApp().plater(), evt);
+        return;
+    }
 
-    if (!is_action_current(helio_worker_generation))
+    if (was_canceled() || !is_action_current(action_generation))
         return;
 
     m_gcode_result = &m_gcode_processor.result();
@@ -3139,9 +3248,15 @@ void HelioBackgroundProcess::load_helio_file_to_viewer(std::string file_path, st
 
     set_state(STATE_FINISHED);
 
+    Slic3r::PrintBase::SlicingStatus status(100, _u8L("Helio: GCode preview loaded"));
+    status.is_helio = true;
+    Slic3r::SlicingStatusEvent* status_evt = new Slic3r::SlicingStatusEvent(GUI::EVT_SLICING_UPDATE, 0, status);
+    status_evt->generation = action_generation;
+    wxQueueEvent(GUI::wxGetApp().plater(), status_evt);
+
     Slic3r::HelioCompletionEvent* evt = new Slic3r::HelioCompletionEvent(GUI::EVT_HELIO_PROCESSING_COMPLETED, 0, file_path, tmp_path, true, "", rating_data.action, rating_data.qualityMeanImprovement, rating_data.qualityStdImprovement);
     evt->printable_path = std::move(printable_path);
-    evt->generation = helio_worker_generation;
+    evt->generation = action_generation;
     wxQueueEvent(GUI::wxGetApp().plater(), evt);
 }
 
