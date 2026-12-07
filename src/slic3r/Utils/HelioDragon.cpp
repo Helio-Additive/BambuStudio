@@ -1621,7 +1621,7 @@ HelioQuery::CreateSimulationResult HelioQuery::create_simulation(const std::stri
                                                     layer_threshold_meters,
                                                     initial_room_temp_kelvin,
                                                     object_proximity_airtemp_kelvin,
-                                                    effective_job_name, GUI::wxGetApp().app_config->get_bool("helio_warping_analysis_enabled")
+                                                    effective_job_name, GUI::wxGetApp().app_config->get_bool("helio_residual_stress_enabled")
     );
 
     HelioQuery::CreateSimulationResult res;
@@ -1998,7 +1998,7 @@ Slic3r::HelioQuery::CreateOptimizationResult HelioQuery::create_optimization(con
     const float initial_room_temp_kelvin = initial_room_airtemp == -1 ? -1 : initial_room_airtemp + 273.15;
     const float object_proximity_airtemp_kelvin = chamber_temp == -1 ? -1 : chamber_temp + 273.15;
     const float layer_threshold_meters = layer_threshold / 1000;
-    const bool enable_warping_analysis = GUI::wxGetApp().app_config->get_bool("helio_warping_analysis_enabled");
+    const bool enable_warping_analysis = GUI::wxGetApp().app_config->get_bool("helio_residual_stress_enabled");
 
     /*field processing*/
     if (!oinput.isDefault()) {
