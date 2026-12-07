@@ -926,6 +926,8 @@ public:
     PartPlateList& get_partplate_list();
     void validate_current_plate(bool& model_fits, bool& validate_error);
     //BBS: select the plate by index
+    // false while a Helio task runs and plate_index is not the current plate (the user is told why)
+    bool can_select_plate(int plate_index);
     int select_plate(int plate_index, bool need_slice = false);
     //BBS: update progress result
     void apply_background_progress();

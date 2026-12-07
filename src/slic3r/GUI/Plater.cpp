@@ -11066,6 +11066,7 @@ public:
     void on_helio_processing_complete(HelioCompletionEvent &);
     void on_helio_processing_start(HelioActionEvent &);
     void on_helio_input_dlg(SimpleEvent &);
+    bool check_helio_plate_switch();
     void on_helio_process(const PartPlate* expected_plate);
     void on_action_publish(wxCommandEvent &evt);
     bool confirm_send_only_gcode();
@@ -17914,9 +17915,11 @@ void Plater::priv::on_process_completed(SlicingProcessCompletedEvent &evt)
         m_cur_slice_plate++;
 
         q->Freeze();
-        q->select_plate(m_cur_slice_plate);
-        partplate_list.select_plate_view();
-        int ret = q->start_next_slice();
+        int ret = q->select_plate(m_cur_slice_plate);
+        if (ret == 0) {
+            partplate_list.select_plate_view();
+            ret = q->start_next_slice();
+        }
         if (ret) {
             BOOST_LOG_TRIVIAL(info) << boost::format("slicing all, plate %1% can not be sliced, will stop")%m_cur_slice_plate;
             m_is_slicing = false;
@@ -17947,7 +17950,7 @@ void Plater::priv::on_action_add(SimpleEvent&)
 //BBS: add plate from toolbar
 void Plater::priv::on_action_add_plate(SimpleEvent&)
 {
-    if (q != nullptr) {
+    if (q != nullptr && check_helio_plate_switch()) {
         partplate_list.add_plate();
         update();
 
@@ -20572,6 +20575,8 @@ void Plater::priv::on_action_slice_all(SimpleEvent&)
 
         Model::setExtruderParams(config, filament_count);
         Model::setPrintSpeedTable(config, print_config);
+        if (!q->can_select_plate(0))
+            return;
         m_slice_all = true;
         m_slice_all_only_has_gcode = true;
         m_cur_slice_plate = 0;
@@ -25117,6 +25122,9 @@ int Plater::load_project(wxString const &filename2,
         return wxID_CANCEL;
     }
 
+    if (!p->check_helio_plate_switch())
+        return wxID_CANCEL;
+
     model().calib_pa_pattern.reset(nullptr);
     model().plates_custom_gcodes.clear();
 
@@ -26429,6 +26437,8 @@ void Plater::load_gcode(const wxString& filename)
         )
         return;
 
+    if (!p->check_helio_plate_switch())
+        return;
     m_last_loaded_gcode = filename;
 
     // BSS: create a new project when load_gcode, force close previous one
@@ -31541,9 +31551,32 @@ void Plater::apply_background_progress()
     }
 }
 
+// Plates stay locked while a Helio simulation or optimization runs: its result belongs to
+// the plate it was started on.
+bool Plater::priv::check_helio_plate_switch()
+{
+    if (!helio_background_process.is_running())
+        return true;
+
+    q->CallAfter([plater = q] {
+        if (!wxGetApp().is_closing()) {
+            MessageDialog(plater, _L("A Helio simulation or optimization task is in progress."), wxEmptyString, wxICON_NONE | wxOK).ShowModal();
+        }
+    });
+    return false;
+}
+
+bool Plater::can_select_plate(int plate_index)
+{
+    return plate_index == p->partplate_list.get_curr_plate_index() || p->check_helio_plate_switch();
+}
+
 //BBS: select Plate
 int Plater::select_plate(int plate_index, bool need_slice)
 {
+    if (!can_select_plate(plate_index))
+        return -1;
+
     int ret;
     BOOST_LOG_TRIVIAL(info) << boost::format("plate %1%, need_slice %2% ")%plate_index  %need_slice;
     take_snapshot("select partplate!");
@@ -32026,7 +32059,7 @@ bool Plater::force_ban_check_volume_bbox_state_with_extruder_area() {
 //BBS: select Plate by hover_id
 int Plater::select_plate_by_hover_id(int hover_id, bool right_click, bool isModidyPlateName, bool is_swap_plate)
 {
-    int ret;
+    int ret = 0; // callers now act on the result; orient/arrange can skip every assignment
     int action, plate_index;
 
     plate_index = hover_id / PartPlate::GRABBER_COUNT;
@@ -32038,6 +32071,8 @@ int Plater::select_plate_by_hover_id(int hover_id, bool right_click, bool isModi
     if (action == 0)
     {
         //select plate
+        if (!can_select_plate(plate_index))
+            return -1;
         ret = p->partplate_list.select_plate(plate_index);
         if (!ret) {
             SimpleEvent event(EVT_GLCANVAS_PLATE_SELECT);
@@ -32220,6 +32255,9 @@ int Plater::select_plate_by_hover_id(int hover_id, bool right_click, bool isModi
             ret = -1;
         }
     } else if (is_swap_plate) {
+        // moving a plate changes the plate order
+        if (!p->check_helio_plate_switch())
+            return -1;
         ret = select_plate(plate_index);
         if (!ret) {
             PlateMoveDialog dlg(this, wxID_ANY, _L("Move Plate"));
@@ -32263,6 +32301,8 @@ int Plater::delete_plate(int plate_index)
     if (plate_index == -1)
         index = p->partplate_list.get_curr_plate_index();
 
+    if (!p->check_helio_plate_switch())
+        return -1;
     take_snapshot("delete partplate");
     ret = p->partplate_list.delete_plate(index);
 
