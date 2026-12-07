@@ -5,6 +5,7 @@ get_filename_component(_TEST_NAME ${CMAKE_CURRENT_LIST_DIR} NAME)
 add_executable(${_TEST_NAME}_tests
     ${_TEST_NAME}_tests_main.cpp
     test_path_sanitizer.cpp
+    test_3mf_preview_gcode.cpp
 )
 target_include_directories(${_TEST_NAME}_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(${_TEST_NAME}_tests test_common libslic3r)
