@@ -845,7 +845,7 @@ void HelioStatementDialog::create_pat_page()
         warping_checkbox->SetValue(wxGetApp().app_config->get_bool("helio_residual_stress_enabled"));
 
         auto* warping_label = new Label(page_pat_panel, Label::Body_13,
-            _L("Experimental: Enable residual stress analysis"));
+            _L("Experimental: Enable Residual stress analysis"));
         warping_label->SetForegroundColour(HELIO_MUTED);
         warping_label->SetToolTip(_L("When enabled, Helio performs residual stress analysis during simulations."));
 
