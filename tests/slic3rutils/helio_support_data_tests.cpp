@@ -625,3 +625,64 @@ TEST_CASE("Helio material catalog skips a material with no feedstock", "[Helio][
     REQUIRE(result.success);
     REQUIRE(result.items.size() == 1);
 }
+
+TEST_CASE("Helio support catalog restarts pagination when the page count changes", "[Helio][SupportData]")
+{
+    using namespace Slic3r;
+
+    SECTION("a changed page count restarts the walk from page 1")
+    {
+        SupportDataCatalogStore store(SupportDataCatalogKind::Printers);
+        std::vector<int> requested_pages;
+        std::vector<int> sleeps;
+        std::vector<SupportDataLoadAttempt> attempts;
+        bool catalog_grew = false;
+
+        REQUIRE(store.try_begin());
+        REQUIRE(store.run(
+            [&](SupportDataCatalogKind, int page) {
+                requested_pages.push_back(page);
+                if (!catalog_grew) {
+                    if (page == 1) return printer_page(1, 2, true, {{"old-1", "Old 1"}});
+                    catalog_grew = true;
+                    return printer_page(2, 3, true, {{"old-2", "Old 2"}});
+                }
+                return printer_page(page, 3, page < 3, {{"new-" + std::to_string(page), "New"}});
+            },
+            [&](int seconds) { sleeps.push_back(seconds); },
+            [&](const SupportDataLoadAttempt& attempt) { attempts.push_back(attempt); }));
+
+        REQUIRE(requested_pages == std::vector<int>{1, 2, 1, 2, 3});
+        REQUIRE(sleeps.empty());
+        REQUIRE(attempts.size() == 1);
+        REQUIRE(attempts[0].page == 2);
+        REQUIRE(attempts[0].attempt == 1);
+        REQUIRE(attempts[0].max_attempts == SupportDataCatalogStore::MAX_PAGINATION_RESTARTS);
+        REQUIRE(attempts[0].will_retry);
+        REQUIRE(store.state() == SupportDataLoadState::Ready);
+        REQUIRE(store.snapshot()->size() == 3);
+        REQUIRE((*store.snapshot())[0].id == "new-1");
+        REQUIRE((*store.snapshot())[2].id == "new-3");
+    }
+
+    SECTION("a page count that keeps changing fails without publishing")
+    {
+        SupportDataCatalogStore store(SupportDataCatalogKind::Printers);
+        seed_printers(store);
+        const auto original = store.snapshot();
+        int fetches = 0;
+        int total_pages = 2;
+
+        REQUIRE(store.try_begin(true));
+        REQUIRE_FALSE(store.run([&](SupportDataCatalogKind, int page) {
+            ++fetches;
+            if (page == 2) ++total_pages;
+            return printer_page(page, total_pages, true, {{"p", "P"}});
+        }));
+
+        REQUIRE(fetches == 2 * (SupportDataCatalogStore::MAX_PAGINATION_RESTARTS + 1));
+        REQUIRE(store.state() == SupportDataLoadState::Failed);
+        REQUIRE(store.last_error() == "Helio support-data total page count kept changing during pagination");
+        REQUIRE(store.snapshot() == original);
+    }
+}

@@ -103,6 +103,8 @@ public:
     using Logger       = std::function<void(const SupportDataLoadAttempt&)>;
 
     static constexpr int MAX_ATTEMPTS_PER_PAGE = 4;
+    // Full restarts of the page walk when the total page count changes mid-load.
+    static constexpr int MAX_PAGINATION_RESTARTS = 2;
 
     explicit SupportDataCatalogStore(SupportDataCatalogKind kind);
 
