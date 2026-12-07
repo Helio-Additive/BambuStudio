@@ -29319,20 +29319,21 @@ void Plater::reslice()
     record_slice_preset("slicing");
 }
 
-void Plater::stop_helio_process()
+bool Plater::stop_helio_process()
 {
     auto& helio = p->helio_background_process;
     const auto state = helio.get_state();
     const bool running = state == HelioBackgroundProcess::STATE_STARTED || state == HelioBackgroundProcess::STATE_RUNNING;
     // A finished worker can still have a completion event waiting on the UI thread.
     if (!running && state != HelioBackgroundProcess::STATE_FINISHED)
-        return;
+        return false;
 
     helio.reset(); // Invalidate queued events before any server request.
     if (helio.is_source_plate())
         p->partplate_list.get_curr_plate()->restore_staged_helio_result();
     if (running)
         helio.stop_current_helio_action();
+    return true;
 }
 
 void Plater::feedback_helio_process(float rating, std::string commend)
