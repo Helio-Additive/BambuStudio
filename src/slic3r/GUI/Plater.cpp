@@ -10538,6 +10538,7 @@ public:
     BackgroundSlicingProcess    background_process;
     HelioBackgroundProcess      helio_background_process;
     bool helio_using_reference_material { false }; // True when user selected a reference material for unsupported filament
+    bool helio_using_reference_printer { false }; // True when user selected a reference printer for an unsupported printer
     bool suppressed_backround_processing_update { false };
     // UIThreadWorker can be used as a replacement for BoostThreadWorker if
     // no additional worker threads are desired (useful for debugging or profiling)
@@ -19128,6 +19129,7 @@ int Plater::priv::update_helio_background_process_v2(std::string& printer_id, st
 int Plater::priv::update_helio_background_process_v2_once(std::string& printer_id, std::string& material_id)
 {
     helio_using_reference_material = false; // Reset at start (Issue D fix)
+    helio_using_reference_printer = false;
 
     notification_manager->close_notification_of_type(NotificationType::HelioSlicingError);
     PresetBundle *           preset_bundle     = wxGetApp().preset_bundle;
@@ -19164,7 +19166,6 @@ int Plater::priv::update_helio_background_process_v2_once(std::string& printer_i
     }
 
     bool helio_support = false;
-    bool helio_using_reference_printer = false;
 
     // Step 1: Try word-boundary matching
     auto [best_match_id, best_match_length] = match_printer_with_boundaries(
@@ -19557,6 +19558,7 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
                                                         bool& is_multi_color, bool& is_multi_material)
 {
     helio_using_reference_material = false; // Reset at start (Issue D fix)
+    helio_using_reference_printer = false;
     notification_manager->close_notification_of_type(NotificationType::HelioSlicingError);
     PresetBundle *           preset_bundle     = wxGetApp().preset_bundle;
     std::string              preset_name       = preset_bundle->printers.get_edited_preset().get_printer_name(preset_bundle);
@@ -19594,7 +19596,6 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
     }
 
     bool helio_support = false;
-    bool helio_using_reference_printer = false;
 
     // Step 1: Try word-boundary matching (similar to material matching logic)
     // This finds the best (longest) match to prefer specific printers over generic ones
@@ -20299,8 +20300,8 @@ void Plater::priv::on_helio_process(const PartPlate* expected_plate)
             );
         }
 
-        // If user selected a reference material for unsupported filament, force "Slicer default" limits
-        if (helio_using_reference_material) {
+        // If user selected a reference material or reference printer, force "Slicer default" limits
+        if (helio_using_reference_material || helio_using_reference_printer) {
             dlg.set_force_slicer_default(true);
         }
 
