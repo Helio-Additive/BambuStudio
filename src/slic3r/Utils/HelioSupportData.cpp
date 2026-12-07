@@ -182,7 +182,10 @@ SupportDataPageResult parse_support_data_page(SupportDataCatalogKind        kind
             }
 
             if (kind == SupportDataCatalogKind::Printers) {
-                if (object.contains("heatedChamber")) {
+                // An explicit null means "not specified": keep the default (false).
+                // Failing here would reject the page on every retry and fail the
+                // whole printer catalog over one printer.
+                if (object.contains("heatedChamber") && !object["heatedChamber"].is_null()) {
                     if (!object["heatedChamber"].is_boolean()) {
                         return incomplete_page(response, "Helio printers page contains an invalid heatedChamber value");
                     }
@@ -190,7 +193,7 @@ SupportDataPageResult parse_support_data_page(SupportDataCatalogKind        kind
                 }
             } else {
                 if (!required_string(object, "feedstock", item.feedstock)) {
-                    return incomplete_page(response, "Helio materials page contains an incomplete feedstock value");
+                    continue;
                 }
             }
 

@@ -583,3 +583,45 @@ TEST_CASE("Helio material catalog normalizes aliases and falls back after normal
         CHECK(result.items[0].native_name == "Xioneer VXL111");
     }
 }
+
+TEST_CASE("Helio printer catalog accepts a null heatedChamber", "[Helio][SupportData]")
+{
+    auto response = printer_page(1, 1, false, {{"p1", "P1"}, {"p2", "P2"}});
+    auto body = nlohmann::json::parse(response.body);
+    body["data"]["printers"]["objects"][0]["heatedChamber"] = nullptr;
+    body["data"]["printers"]["objects"][1]["heatedChamber"] = true;
+    response.body = body.dump();
+
+    const auto result = Slic3r::parse_support_data_page(SupportDataCatalogKind::Printers, 1, response);
+    REQUIRE(result.success);
+    REQUIRE(result.items.size() == 2);
+    CHECK_FALSE(result.items[0].heated_chamber);
+    CHECK(result.items[1].heated_chamber);
+
+    body["data"]["printers"]["objects"][0]["heatedChamber"] = "yes";
+    response.body = body.dump();
+    CHECK_FALSE(Slic3r::parse_support_data_page(SupportDataCatalogKind::Printers, 1, response).success);
+}
+
+TEST_CASE("Helio material catalog skips a material with no feedstock", "[Helio][SupportData]")
+{
+    for (const auto& feedstock : std::vector<nlohmann::json>{nullptr, ""}) {
+        auto response = material_page(1, 1, false, {{"m1", "No Feedstock"}, {"m2", "PLA"}});
+        auto body = nlohmann::json::parse(response.body);
+        body["data"]["materials"]["objects"][0]["feedstock"] = feedstock;
+        response.body = body.dump();
+
+        const auto result = Slic3r::parse_support_data_page(SupportDataCatalogKind::Materials, 1, response);
+        REQUIRE(result.success);
+        REQUIRE(result.items.size() == 1);
+        CHECK(result.items[0].id == "m2");
+    }
+
+    auto response = material_page(1, 1, false, {{"m1", "No Feedstock"}, {"m2", "PLA"}});
+    auto body = nlohmann::json::parse(response.body);
+    body["data"]["materials"]["objects"][0].erase("feedstock");
+    response.body = body.dump();
+    const auto result = Slic3r::parse_support_data_page(SupportDataCatalogKind::Materials, 1, response);
+    REQUIRE(result.success);
+    REQUIRE(result.items.size() == 1);
+}
