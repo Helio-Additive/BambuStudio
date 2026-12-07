@@ -343,6 +343,9 @@ public:
     );
 
     static void clear_print_priority_cache();
+    // Token or region change: drops the cached printer/material data and print
+    // priorities at once, and revokes a support-data load in flight.
+    static void invalidate_account_scoped_caches();
 
     /*for helio simulation*/
     static CreateSimulationResult create_simulation(const std::string helio_api_url,

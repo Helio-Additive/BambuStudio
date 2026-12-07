@@ -9,6 +9,7 @@
 #include "Widgets/StateColor.hpp"
 #include "Widgets/WebView.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "slic3r/Utils/HelioDragon.hpp"
 #include <algorithm>
 #include <cassert>
 #include <string>
@@ -553,6 +554,8 @@ wxBoxSizer *PreferencesDialog::create_item_region_combobox(wxString title, wxWin
             } else {
                 wxGetApp().request_user_logout();
                 config->set("region", region.ToStdString());
+                // The Helio endpoint and token both follow the region.
+                Slic3r::HelioQuery::invalidate_account_scoped_caches();
                 wxGetApp().update_log_sink_region();
                 auto area = config->get_country_code();
                 if (agent) {
@@ -562,6 +565,7 @@ wxBoxSizer *PreferencesDialog::create_item_region_combobox(wxString title, wxWin
             }
         } else {
             config->set("region", region.ToStdString());
+            Slic3r::HelioQuery::invalidate_account_scoped_caches();
             wxGetApp().update_log_sink_region();
         }
         wxGetApp().update_publish_status();

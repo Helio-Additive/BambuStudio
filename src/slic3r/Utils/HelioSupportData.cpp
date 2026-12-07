@@ -577,6 +577,16 @@ bool SupportDataCatalogPairCoordinator::run(std::uint64_t generation, const Page
     return true;
 }
 
+void SupportDataCatalogPairCoordinator::invalidate()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    // The new generation revokes a load in flight: run() will not publish or fail it.
+    ++m_generation;
+    m_loading = false;
+    m_view = SupportDataCatalogPairView();
+    m_view.source_generation = m_generation;
+}
+
 SupportDataCatalogPairView SupportDataCatalogPairCoordinator::view() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);

@@ -686,3 +686,41 @@ TEST_CASE("Helio support catalog restarts pagination when the page count changes
         REQUIRE(store.snapshot() == original);
     }
 }
+
+TEST_CASE("Helio support catalog pair invalidation drops the data and revokes a load in flight", "[Helio][SupportData]")
+{
+    using namespace Slic3r;
+    const auto source_a = [](SupportDataCatalogKind kind, int) {
+        return kind == SupportDataCatalogKind::Printers
+            ? printer_page(1, 1, false, {{"printer-A", "printer-A"}})
+            : material_page(1, 1, false, {{"material-A", "material-A"}});
+    };
+
+    SupportDataCatalogPairCoordinator coordinator;
+    REQUIRE(coordinator.try_begin("A", "key-A"));
+    REQUIRE(coordinator.run(coordinator.active_generation(), source_a));
+    REQUIRE(coordinator.view().availability == SupportDataAvailability::Usable);
+
+    // Without a load in flight: the data goes at once, with no error.
+    coordinator.invalidate();
+    const auto cleared = coordinator.view();
+    REQUIRE(cleared.availability == SupportDataAvailability::Synchronizing);
+    REQUIRE_FALSE(cleared.printers);
+    REQUIRE_FALSE(cleared.materials);
+    REQUIRE(cleared.printers_state == SupportDataLoadState::NotLoaded);
+    REQUIRE(cleared.materials_state == SupportDataLoadState::NotLoaded);
+
+    // With a load in flight: that load can no longer publish or fail the view.
+    REQUIRE(coordinator.try_begin("A", "key-A"));
+    const auto revoked_generation = coordinator.active_generation();
+    coordinator.invalidate();
+    REQUIRE_FALSE(coordinator.run(revoked_generation, source_a));
+    REQUIRE_FALSE(coordinator.view().printers);
+    REQUIRE(coordinator.view().printers_state == SupportDataLoadState::NotLoaded);
+    REQUIRE(coordinator.view().printers_last_error.empty());
+
+    // The same source loads again without force.
+    REQUIRE(coordinator.try_begin("A", "key-A"));
+    REQUIRE(coordinator.run(coordinator.active_generation(), source_a));
+    REQUIRE(coordinator.view().availability == SupportDataAvailability::Usable);
+}

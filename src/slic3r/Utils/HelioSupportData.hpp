@@ -172,6 +172,8 @@ public:
                    std::uint64_t* generation = nullptr);
     bool run(std::uint64_t generation, const PageFetcher& fetcher,
              const RetrySleeper& sleeper = RetrySleeper(), const Logger& logger = Logger());
+    // Drops both catalogs at once and revokes a load in flight (token or region change).
+    void invalidate();
     SupportDataCatalogPairView view() const;
     std::uint64_t active_generation() const;
 

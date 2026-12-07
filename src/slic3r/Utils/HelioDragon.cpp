@@ -733,6 +733,12 @@ void HelioQuery::clear_print_priority_cache()
     global_print_priority_cache.clear();
 }
 
+void HelioQuery::invalidate_account_scoped_caches()
+{
+    clear_print_priority_cache();
+    helio_support_data_coordinator().invalidate();
+}
+
 std::string HelioQuery::get_helio_api_url()
 {
     std::string helio_api_url;
@@ -757,11 +763,21 @@ std::string HelioQuery::get_helio_pat()
 
 void HelioQuery::set_helio_pat(std::string pat)
 {
+    const std::string old_pat = get_helio_pat();
     if (GUI::wxGetApp().app_config->get("region") == "China") {
         GUI::wxGetApp().app_config->set("helio_pat_china", pat);
     } else {
         GUI::wxGetApp().app_config->set("helio_pat_other", pat);
     }
+
+    if (pat == old_pat)
+        return;
+    // The cached data belongs to the previous token. Drop it now, then load with the
+    // new token unless the token was removed or Helio is off.
+    BOOST_LOG_TRIVIAL(info) << "Helio PAT changed, invalidating caches";
+    invalidate_account_scoped_caches();
+    if (!pat.empty() && GUI::wxGetApp().app_config->get("helio_enable") == "true")
+        request_supported_data(get_helio_api_url(), pat, true);
 }
 
 void HelioQuery::request_pat_token(std::function<void(std::string)> func)
