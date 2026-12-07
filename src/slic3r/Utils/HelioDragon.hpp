@@ -310,7 +310,7 @@ public:
                                         const std::string& helio_api_key,
                                         const std::string& gcode_id);
 
-    // V2: single material (used when feature flag helio_multimaterial_enabled is OFF)
+    // V2: single material (legacy; no longer called, multi-material V3 is the only path)
     static CreateGCodeResult  create_gcode(const std::string key,
                                            const std::string helio_api_url,
                                            const std::string helio_api_key,
@@ -319,7 +319,7 @@ public:
                                            const std::string idempotency_key = std::string(),
                                            std::function<bool()> should_cancel = nullptr);
 
-    // V3: multi-material (used when feature flag helio_multimaterial_enabled is ON)
+    // V3: multi-material (the only Helio path)
     static CreateGCodeResult  create_gcode_v3(const std::string key,
                                               const std::string helio_api_url,
                                               const std::string helio_api_key,
