@@ -521,10 +521,12 @@ wxPanel* HelioHistoryDialog::create_run_card(wxWindow* parent, const HelioQuery:
     auto* button_row = new wxBoxSizer(wxHORIZONTAL);
 
     StateColor btn_bg(
+        std::pair<wxColour, int>(HELIO_CARD_HIGHLIGHT, StateColor::Disabled),
         std::pair<wxColour, int>(HELIO_BLUE, StateColor::Hovered),
         std::pair<wxColour, int>(theme.blue, StateColor::Normal));
     add_download_buttons(card, button_row, run.optimized_gcode_with_thermal_indexes_url,
-                         run.optimized_gcode_url, run.name, btn_bg);
+                         run.optimized_gcode_url, run.name, btn_bg,
+                         _L("Download the optimized G-code for printing."));
 
     StateColor view_btn_bg(
         std::pair<wxColour, int>(HELIO_CARD_HIGHLIGHT, StateColor::Hovered),
@@ -620,10 +622,12 @@ wxPanel* HelioHistoryDialog::create_run_card(wxWindow* parent, const HelioQuery:
     auto* button_row = new wxBoxSizer(wxHORIZONTAL);
 
     StateColor btn_bg(
+        std::pair<wxColour, int>(HELIO_CARD_HIGHLIGHT, StateColor::Disabled),
         std::pair<wxColour, int>(HELIO_PURPLE, StateColor::Hovered),
         std::pair<wxColour, int>(theme.purple, StateColor::Normal));
     add_download_buttons(card, button_row, run.thermal_index_gcode_url,
-                         run.gcode_url, run.name, btn_bg);
+                         run.gcode_url, run.name, btn_bg,
+                         _L("Download the original G-code for printing. Simulation does not modify the print file."));
 
     StateColor view_btn_bg(
         std::pair<wxColour, int>(HELIO_CARD_HIGHLIGHT, StateColor::Hovered),
@@ -672,25 +676,28 @@ void HelioHistoryDialog::on_helio_completion(wxEvent& event)
 
 void HelioHistoryDialog::add_download_buttons(wxWindow* parent, wxBoxSizer* row,
                                               const std::string& preview_url, const std::string& print_url,
-                                              const std::string& run_name, const StateColor& background)
+                                              const std::string& run_name, const StateColor& background,
+                                              const wxString& print_tooltip)
 {
     auto add_button = [&](const wxString& label, const std::string& url, bool for_print) {
         auto* button = new Button(parent, label);
         button->SetBackgroundColor(background);
-        button->SetTextColor(StateColor(std::pair<wxColour, int>(wxColour(255, 255, 255), StateColor::Normal)));
-        button->SetMinSize(wxSize(FromDIP(200), FromDIP(32)));
+        button->SetTextColor(StateColor(
+            std::pair<wxColour, int>(HELIO_MUTED, StateColor::Disabled),
+            std::pair<wxColour, int>(wxColour(255, 255, 255), StateColor::Normal)));
+        button->SetMinSize(wxSize(FromDIP(for_print ? 180 : 200), FromDIP(32)));
         button->SetCornerRadius(FromDIP(4));
-        button->Enable(!url.empty());
         button->SetToolTip(for_print
-            ? _L("G-code for printing.")
-            : _L("G-code with analysis annotations for preview."));
+            ? print_tooltip
+            : _L("Download G-code with analysis data for preview only. Do not use it for printing."));
+        button->Enable(!url.empty());
         button->Bind(wxEVT_LEFT_DOWN, [this, url, run_name, for_print](wxMouseEvent&) {
             on_download_gcode(url, run_name, for_print);
         });
         row->Add(button, 0, wxRIGHT, FromDIP(8));
     };
-    add_button(_L("Download Preview G-code"), preview_url, false);
     add_button(_L("Download Print G-code"), print_url, true);
+    add_button(_L("Download Preview G-code"), preview_url, false);
 }
 
 void HelioHistoryDialog::on_download_gcode(const std::string& gcode_url, const std::string& run_name, bool for_print)
