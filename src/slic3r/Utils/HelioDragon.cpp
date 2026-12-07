@@ -3196,6 +3196,30 @@ HelioQuery::GetRecentRunsResult HelioQuery::get_recent_runs(const std::string& h
             try {
                 nlohmann::json parsed = nlohmann::json::parse(body);
 
+                // A GraphQL failure arrives as HTTP 200 with "errors". It is a failed
+                // query, not an empty history.
+                const std::string gql_error = helio_has_graphql_errors(parsed) ? format_error(body) : std::string();
+                const bool has_data = parsed.contains("data") && parsed["data"].is_object();
+                if (!gql_error.empty()) {
+                    BOOST_LOG_TRIVIAL(error) << "get_recent_runs GraphQL errors: " << gql_error;
+                    // Partial data is kept unless both requested root fields are null
+                    // (authorization/scoping failure).
+                    const auto is_null = [&parsed](const char* field) {
+                        return !parsed["data"].contains(field) || parsed["data"][field].is_null();
+                    };
+                    if (!has_data || (is_null("optimizations") && is_null("simulations"))) {
+                        success = false;
+                        error_msg = "API error: " + gql_error;
+                        return;
+                    }
+                }
+                if (!has_data) {
+                    success = false;
+                    error_msg = "API error: invalid response data";
+                    BOOST_LOG_TRIVIAL(error) << "get_recent_runs response missing or invalid 'data' field";
+                    return;
+                }
+
                 // Parse optimizations
                 if (parsed.contains("data") && parsed["data"].contains("optimizations")) {
                     auto opts = parsed["data"]["optimizations"];
@@ -3373,6 +3397,14 @@ HelioQuery::GetRecentRunsResult HelioQuery::get_recent_runs(const std::string& h
                 }
 
                 BOOST_LOG_TRIVIAL(info) << "Total simulations parsed: " << temp_simulations.size();
+
+                // GraphQL errors with no usable run left: report the error instead of
+                // an empty history that hides a backend failure.
+                if (!gql_error.empty() && temp_optimizations.empty() && temp_simulations.empty()) {
+                    success = false;
+                    error_msg = "API error: " + gql_error;
+                    return;
+                }
 
                 success = true;
 
