@@ -129,6 +129,8 @@ private:
     bool m_wipe_tower_placed {false};
     WipeTowerReloadBaseline m_wipe_tower_baseline;
     std::unique_ptr<HelioPlateResult> m_helio_result;
+    std::unique_ptr<HelioPlateResult> m_previous_helio_result;
+    bool m_helio_result_staged{false};
     float m_slice_percent;
 
     Print *m_print; //Print reference, not own it, no need to serialize
@@ -138,6 +140,7 @@ private:
 
     std::string m_tmp_gcode_path;       //use a temp path to store the gcode
     std::string m_temp_config_3mf_path; //use a temp path to store the config 3mf
+    std::string m_preview_gcode_path_from_3mf;
     std::string m_gcode_path_from_3mf;  //use a path to store the gcode loaded from 3mf
 
     friend class PartPlateList;
@@ -526,6 +529,8 @@ public:
     // Helio result per-plate storage
     const HelioPlateResult* get_helio_result() const;
     void set_helio_result(const HelioPlateResult& result);
+    void stage_helio_result(const HelioPlateResult& result);
+    void restore_staged_helio_result();
     void clear_helio_result();
     bool has_helio_result() const;
 
