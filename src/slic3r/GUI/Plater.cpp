@@ -18203,6 +18203,62 @@ static std::pair<std::string, size_t> match_printer_with_boundaries(
     return std::make_pair(best_match_id, best_match_length);
 }
 
+// "Anycubic Kobra S1 Max 0.4 nozzle" -> "Anycubic Kobra S1 Max"
+static std::string strip_nozzle_from_preset_name(const std::string& preset_name)
+{
+    static const std::regex nozzle_re(R"(\s+\d+\.?\d*\s+[Nn]ozzle\s*$)");
+    std::string name = std::regex_replace(preset_name, nozzle_re, "");
+    boost::trim(name);
+    return name;
+}
+
+// printer_model is preferred because it is stable across nozzle variants, but a user
+// preset cloned from another vendor's system printer inherits that printer's
+// printer_model -- e.g. a "Signify Titan" preset carrying "Vzbot 330 AWD". So when
+// printer_model finds nothing, retry on the preset name with its nozzle suffix stripped.
+static std::string match_printer_by_preset_name_fallback(
+    const std::string& preset_name,
+    const std::string& printer_target_name,
+    const std::vector<HelioQuery::SupportedData>& supported_printers)
+{
+    const std::string name_target = strip_nozzle_from_preset_name(preset_name);
+    if (name_target.empty() || boost::iequals(name_target, printer_target_name))
+        return {};
+
+    BOOST_LOG_TRIVIAL(info) << "no match on '" << printer_target_name
+                            << "', retrying with preset name '" << name_target << "'";
+
+    // Unlike match_printer_with_boundaries(), which accepts any substring, require the
+    // supported name to sit on word boundaries: a preset name is free text, and
+    // "Signify Titanium" must not silently select "Signify Titan".
+    std::string target_lower = name_target;
+    boost::algorithm::to_lower(target_lower);
+    auto is_word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+
+    std::string best_id;
+    size_t best_length = 0;
+    for (const HelioQuery::SupportedData& pdata : supported_printers) {
+        if (pdata.native_name.empty()) continue;
+        std::string native_lower = pdata.native_name;
+        boost::algorithm::to_lower(native_lower);
+
+        for (size_t pos = target_lower.find(native_lower); pos != std::string::npos;
+             pos = target_lower.find(native_lower, pos + 1)) {
+            const size_t end = pos + native_lower.size();
+            const bool starts_on_boundary = pos == 0 || !is_word_char(target_lower[pos - 1]) || !is_word_char(native_lower.front());
+            const bool ends_on_boundary = end == target_lower.size() || !is_word_char(target_lower[end]) || !is_word_char(native_lower.back());
+            if (starts_on_boundary && ends_on_boundary) {
+                if (native_lower.size() > best_length) {
+                    best_length = native_lower.size();
+                    best_id = pdata.id;
+                }
+                break;
+            }
+        }
+    }
+    return best_id;
+}
+
 // Token-based matching for printers with modified preset names
 // Handles cases like "myBambu Lab H2Dsmells" or "yourH2Dfast"
 static std::pair<std::string, std::string> match_printer_tokens(
@@ -19156,8 +19212,11 @@ int Plater::priv::update_helio_background_process_v2_once(std::string& printer_i
     BOOST_LOG_TRIVIAL(info) << "preset_name = '" << preset_name << "', preset_pure_name = '" << preset_pure_name << "'";
     BOOST_LOG_TRIVIAL(info) << "supported_printers.size() = " << supported_printers->size();
 
+    const std::string printer_preset_name = preset_bundle->printers.get_edited_preset().name;
     std::string printer_target_name = preset_name;
     boost::trim(printer_target_name);
+    if (printer_target_name.empty())
+        printer_target_name = strip_nozzle_from_preset_name(printer_preset_name);
 
     if (printer_target_name.empty()) {
         GUI::MessageDialog msgdialog(nullptr, _L("Invalid printer preset. Unable to slice with Helio."), "", wxICON_WARNING | wxOK);
@@ -19175,6 +19234,17 @@ int Plater::priv::update_helio_background_process_v2_once(std::string& printer_i
         helio_support = true;
         printer_id = best_match_id;
         BOOST_LOG_TRIVIAL(info) << "Found word-boundary match! printer_id = " << printer_id;
+    }
+
+    // Step 1b: word-boundary match on the preset name, for presets whose printer_model
+    // was inherited from a different printer
+    if (!helio_support) {
+        std::string name_match_id = match_printer_by_preset_name_fallback(printer_preset_name, printer_target_name, *supported_printers);
+        if (!name_match_id.empty()) {
+            helio_support = true;
+            printer_id = name_match_id;
+            BOOST_LOG_TRIVIAL(info) << "Found preset-name match! printer_id = " << printer_id;
+        }
     }
 
     // Step 2: Token-based matching
@@ -19586,8 +19656,11 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
     BOOST_LOG_TRIVIAL(info) << "supported_printers.size() = " << supported_printers->size();
 
     // For printer matching, use the full preset_name to handle modified names like "myBambu Lab H2Dsmells"
+    const std::string printer_preset_name = preset_bundle->printers.get_edited_preset().name;
     std::string printer_target_name = preset_name;
     boost::trim(printer_target_name);
+    if (printer_target_name.empty())
+        printer_target_name = strip_nozzle_from_preset_name(printer_preset_name);
 
     if (printer_target_name.empty()) {
         GUI::MessageDialog msgdialog(nullptr, _L("Invalid printer preset. Unable to slice with Helio."), "", wxICON_WARNING | wxOK);
@@ -19607,6 +19680,17 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
         helio_support = true;
         printer_id = best_match_id;
         BOOST_LOG_TRIVIAL(info) << "Found word-boundary match! printer_id = " << printer_id;
+    }
+
+    // Step 1b: word-boundary match on the preset name, for presets whose printer_model
+    // was inherited from a different printer
+    if (!helio_support) {
+        std::string name_match_id = match_printer_by_preset_name_fallback(printer_preset_name, printer_target_name, *supported_printers);
+        if (!name_match_id.empty()) {
+            helio_support = true;
+            printer_id = name_match_id;
+            BOOST_LOG_TRIVIAL(info) << "Found preset-name match! printer_id = " << printer_id;
+        }
     }
 
     // Step 2: If no match, try token-based matching for modified preset names
