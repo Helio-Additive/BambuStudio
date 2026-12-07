@@ -20478,10 +20478,20 @@ void Plater::priv::on_helio_process(const PartPlate* expected_plate)
 void Plater::priv::on_helio_input_dlg(SimpleEvent &a)
 {
     const PartPlate* current_plate = partplate_list.get_curr_plate();
-    if (current_plate == nullptr || !current_plate->is_slice_result_valid() ||
-        !current_plate->can_slice() || q->only_gcode_mode() || q->using_exported_file() ||
-        sidebar->has_broken_mixed_filament(current_plate) || q->is_background_process_slicing())
+    if (current_plate == nullptr || q->is_background_process_slicing())
         return;
+    const bool no_source_project = q->only_gcode_mode() || q->using_exported_file();
+    if (!no_source_project && (!current_plate->can_slice() || sidebar->has_broken_mixed_filament(current_plate)))
+        return;
+    // Tell the user why Helio does not start instead of returning silently.
+    if (no_source_project || !current_plate->is_slice_result_valid()) {
+        MessageDialog dlg(nullptr,
+            no_source_project ? _L("Open the original model or project and slice it before starting Helio simulation or optimization.")
+                              : _L("Please slice the current plate before starting Helio simulation or optimization."),
+            _L("Execution Blocked"), wxOK | wxICON_WARNING | wxCENTRE);
+        dlg.ShowModal();
+        return;
+    }
 
     std::string helio_api_key = Slic3r::HelioQuery::get_helio_pat();
 
