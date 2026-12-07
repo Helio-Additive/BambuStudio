@@ -1938,10 +1938,10 @@ namespace Slic3r
                         for (int i = 0; i < view_type_items.size(); i++) {
                             if (view_type_items[i] == EViewType::ThermalIndexMean) {
                                 m_view_type_sel = i;
+                                set_view_type(EViewType::ThermalIndexMean);
                                 break;
                             }
                         }
-                        set_view_type(EViewType::ThermalIndexMean);
                         wxGetApp().plater()->get_notification_manager()->close_notification_of_type(NotificationType::HelioSlicingError);
                         m_helio_slice_map_oks[curr_plate_index] = true;
                     }
@@ -3987,7 +3987,8 @@ namespace Slic3r
                     view_type_image_names.insert(view_type_image_names.begin() + index,
                         {get_view_type_string(type), m_helio_icon_texture, m_helio_icon_dark_texture});
                 };
-                if (add) {
+                // List the Thermal Index views only when the G-code has thermal data.
+                if (add && m_p_extrusions && m_p_extrusions->ranges.thermal_index_available) {
                     append(EViewType::ThermalIndexMin);
                     append(EViewType::ThermalIndexMax);
                     append(EViewType::ThermalIndexMean);
@@ -3997,7 +3998,7 @@ namespace Slic3r
                         if (m_p_extrusions->ranges.warpage_available[warpage_index(type)])
                             append(type);
                 }
-                if (is_warpage_view(m_view_type) &&
+                if (is_helio_option() &&
                     std::find(view_type_items.begin(), view_type_items.end(), m_view_type) == view_type_items.end())
                     update_default_view_type();
                 const auto selected = std::find(view_type_items.begin(), view_type_items.end(), m_view_type);
@@ -4767,6 +4768,7 @@ namespace Slic3r
                     {0.f,60/255.f,200/255.f,1.f}, {30/255.f,180/255.f,60/255.f,1.f},
                     {200/255.f,20/255.f,20/255.f,1.f}};
                 warpage_available.fill(false);
+                thermal_index_available = false;
                 for (size_t i = 0; i < warpage.size(); ++i)
                     warpage[i] = Range(i == 1 || i == 2 || i == 5 ? diverging : sequential);
                 warpage[4] = Range(0.f, 1.f, sequential);
@@ -4781,6 +4783,8 @@ namespace Slic3r
                 }
                 for (const auto& move : result.moves) {
                     if (move.type != EMoveType::Extrude) continue;
+                    // Moves without a thermal index keep the parser's -200 sentinel.
+                    thermal_index_available |= move.thermal_index_mean > -100.0f;
                     const auto values = move.warpage_values();
                     for (size_t i = 0; i < values.size(); ++i) {
                         if (!std::isfinite(values[i])) continue;
