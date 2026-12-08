@@ -136,7 +136,7 @@ SCENARIO("2D convex hull of sinking object", "[3mf]") {
 
 
 // The standard member must stay printable even for consumers that do not
-// understand Helio's optional preview metadata (including printer firmware).
+// understand Helio's optional preview entry (including printer firmware).
 TEST_CASE("Bambu 3MF keeps annotated preview separate from printer payload", "[3mf][helio]")
 {
     namespace fs = boost::filesystem;
@@ -189,12 +189,13 @@ TEST_CASE("Bambu 3MF keeps annotated preview separate from printer payload", "[3
     CHECK(read_member("Metadata/plate_1.gcode") == printable);
     const auto metadata = read_member("Metadata/model_settings.config");
     if (with_preview) {
-        CHECK(read_member("Metadata/plate_1_helio_preview.gcode") == preview);
-        CHECK(metadata.find("key=\"helio_preview_gcode_file\" value=\"Metadata/plate_1_helio_preview.gcode\"") != std::string::npos);
+        CHECK(read_member("Metadata/plate_1.gcode.preview") == preview);
     } else {
-        CHECK(mz_zip_reader_locate_file(&zip, "Metadata/plate_1_helio_preview.gcode", nullptr, 0) < 0);
-        CHECK(metadata.find("helio_preview_gcode_file") == std::string::npos);
+        CHECK(mz_zip_reader_locate_file(&zip, "Metadata/plate_1.gcode.preview", nullptr, 0) < 0);
     }
+    // The preview is found by its entry name; it has no metadata key.
+    CHECK(metadata.find("helio_preview_gcode_file") == std::string::npos);
+    CHECK(metadata.find(".gcode.preview") == std::string::npos);
     CHECK(metadata.find("key=\"gcode_file\" value=\"Metadata/plate_1.gcode\"") != std::string::npos);
 
     Model imported_model;
@@ -209,6 +210,5 @@ TEST_CASE("Bambu 3MF keeps annotated preview separate from printer payload", "[3
     REQUIRE(load_gcode_3mf_from_stream(input, &imported_config, &imported_model, &imported_plates, &version));
     REQUIRE(imported_plates.size() == 1);
     CHECK(imported_plates.front()->gcode_file == "Metadata/plate_1.gcode");
-    CHECK(imported_plates.front()->preview_gcode_file ==
-        (with_preview ? "Metadata/plate_1_helio_preview.gcode" : ""));
+    CHECK(imported_plates.front()->preview_gcode_file.empty());
 }
