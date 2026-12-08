@@ -159,6 +159,9 @@ const std::string MODEL_RELS_FILE = "3D/_rels/3dmodel.model.rels";
 const std::string METADATA_DIR = "Metadata/";
 const std::string ACCESOR_DIR = "accesories/";
 const std::string GCODE_EXTENSION = ".gcode";
+// Keep preview payloads out of readers that discover printable .gcode entries by extension.
+const std::string PREVIEW_GCODE_EXTENSION = ".preview";
+const std::string PREVIEW_GCODE_SUFFIX = GCODE_EXTENSION + PREVIEW_GCODE_EXTENSION;
 const std::string THUMBNAIL_EXTENSION = ".png";
 const std::string CALIBRATION_INFO_EXTENSION = ".json";
 const std::string CONTENT_TYPES_FILE = "[Content_Types].xml";
@@ -354,7 +357,6 @@ static constexpr const char* FILAMENT_MAP_ATTR = "filament_maps";
 static constexpr const char* LIMIT_FILAMENT_MAP_ATTR = "limit_filament_maps";
 static constexpr const char* FILAMENT_VOL_MAP_ATTR = "filament_volume_maps";
 static constexpr const char* GCODE_FILE_ATTR = "gcode_file";
-static constexpr const char* PREVIEW_GCODE_FILE_ATTR = "helio_preview_gcode_file";
 static constexpr const char* THUMBNAIL_FILE_ATTR = "thumbnail_file";
 static constexpr const char* NO_LIGHT_THUMBNAIL_FILE_ATTR = "thumbnail_no_light_file";
 static constexpr const char* TOP_FILE_ATTR = "top_file";
@@ -1583,7 +1585,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         void _extract_project_embedded_presets_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat, std::vector<Preset*>&project_presets, Model& model, Preset::Type type, bool use_json = true);
 
         void _extract_auxiliary_file_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat, Model& model);
-        void _extract_file_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
+        bool _extract_file_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_embossed_svg_shape_file(const std::string &filename, mz_zip_archive &archive, const mz_zip_archive_file_stat &stat);
 
         void _extract_filament_sequence_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat &stat);
@@ -2014,7 +2016,6 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             plate->plate_index = it->second->plate_index-1;
             plate->obj_inst_map = it->second->obj_inst_map;
             plate->gcode_file = it->second->gcode_file;
-            plate->preview_gcode_file = it->second->preview_gcode_file;
             plate->gcode_prediction = it->second->gcode_prediction;
             plate->gcode_weight = it->second->gcode_weight;
             plate->toolpath_outside = it->second->toolpath_outside;
@@ -2282,6 +2283,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             dont_load_config = true;
         }
 
+        std::set<std::string> extracted_previews;
         // we then loop again the entries to read other files stored in the archive
         for (mz_uint i = 0; i < num_entries; ++i) {
             if (mz_zip_reader_file_stat(&archive, i, &stat)) {
@@ -2396,6 +2398,11 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                     // extract auxiliary directory to temp directory, do nothing for restore
                     if (m_load_aux && !m_load_restore)
                         _extract_auxiliary_file_from_archive(archive, stat, model);
+                }
+                else if (!dont_load_config && boost::algorithm::istarts_with(name, METADATA_DIR) &&
+                         boost::algorithm::iends_with(name, PREVIEW_GCODE_SUFFIX)) {
+                    if (_extract_file_from_archive(archive, stat))
+                        extracted_previews.insert(decode_path(stat.m_filename));
                 }
                 else if (!dont_load_config && boost::algorithm::istarts_with(name, METADATA_DIR) && boost::algorithm::iends_with(name, GCODE_EXTENSION)) {
                     //load gcode files
@@ -2748,7 +2755,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             plate_data_list[it->first-1]->plate_name  = it->second->plate_name;
             plate_data_list[it->first-1]->obj_inst_map = it->second->obj_inst_map;
             plate_data_list[it->first-1]->gcode_file = (m_load_restore || it->second->gcode_file.empty()) ? it->second->gcode_file : bbs_join_path_within_dir(m_backup_path, it->second->gcode_file);
-            plate_data_list[it->first-1]->preview_gcode_file = (m_load_restore || it->second->preview_gcode_file.empty()) ? it->second->preview_gcode_file : bbs_join_path_within_dir(m_backup_path, it->second->preview_gcode_file);
+            // The preview has no metadata key: it is the extracted entry named after the printable one.
+            const std::string preview_entry = it->second->gcode_file + PREVIEW_GCODE_EXTENSION;
+            if (!plate_data_list[it->first-1]->gcode_file.empty() && extracted_previews.count(preview_entry) != 0)
+                plate_data_list[it->first-1]->preview_gcode_file = bbs_join_path_within_dir(m_backup_path, preview_entry);
             plate_data_list[it->first-1]->gcode_prediction = it->second->gcode_prediction;
             plate_data_list[it->first-1]->gcode_weight = it->second->gcode_weight;
             plate_data_list[it->first-1]->toolpath_outside = it->second->toolpath_outside;
@@ -3343,14 +3353,14 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         }
     }
 
-    void _BBS_3MF_Importer::_extract_file_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat)
+    bool _BBS_3MF_Importer::_extract_file_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat)
     {
         if (stat.m_uncomp_size > 0) {
             std::string src_file = decode_path(stat.m_filename);
 
             if (src_file.find("..") != std::string::npos) {
                 add_error("invalid file name");
-                return;
+                return false;
             }
 
             boost::filesystem::path base_path(m_backup_path);
@@ -3365,12 +3375,11 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
             BOOST_LOG_TRIVIAL(info) << boost::format("extract  %1% from 3mf %2%, ret %3%\n") % PathSanitizer::sanitize(dest_path) % stat.m_filename % res;
 
-            if (res == 0) {
+            if (res == 0)
                 add_error("Error while extract file to temp directory");
-                return;
-            }
+            return res != 0;
         }
-        return;
+        return false;
     }
 
     void _BBS_3MF_Importer::_extract_layer_heights_profile_config_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat)
@@ -5097,11 +5106,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
             else if (key == GCODE_FILE_ATTR)
             {
-                m_curr_plater->gcode_file = value;
-            }
-            else if (key == PREVIEW_GCODE_FILE_ATTR)
-            {
-                m_curr_plater->preview_gcode_file = value;
+                if (boost::algorithm::iends_with(value, GCODE_EXTENSION))
+                    m_curr_plater->gcode_file = value;
             }
             else if (key == THUMBNAIL_FILE_ATTR)
             {
@@ -6691,6 +6697,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         bool m_skip_static{ false };        // not save mesh and other big static contents
         bool m_from_backup_save{ false };   // the object save is from backup store
         bool m_split_model { false };       // save object per file with Production Extention
+        bool m_save_preview_gcode { false };
         bool m_save_gcode { false };        // whether to save gcode for normal save
         bool m_skip_model { false };        // skip model when exporting .gcode.3mf
         bool m_skip_auxiliary { false };    // skip normal axuiliary files
@@ -6792,6 +6799,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_skip_static = store_params.strategy & SaveStrategy::SkipStatic;
         m_split_model = store_params.strategy & SaveStrategy::SplitModel;
         m_save_gcode = store_params.strategy & SaveStrategy::WithGcode;
+        m_save_preview_gcode = m_save_gcode && !(store_params.strategy & SaveStrategy::SkipPreviewGcode);
         m_skip_model  = store_params.strategy & SaveStrategy::SkipModel;
         m_skip_auxiliary = store_params.strategy & SaveStrategy::SkipAuxiliary;
         m_share_mesh       = store_params.strategy & SaveStrategy::ShareMesh;
@@ -7407,6 +7415,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         stream << " <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/>\n";
         stream << " <Default Extension=\"png\" ContentType=\"image/png\"/>\n";
         stream << " <Default Extension=\"gcode\" ContentType=\"text/x.gcode\"/>\n";
+        if (m_save_preview_gcode)
+            stream << " <Default Extension=\"preview\" ContentType=\"application/octet-stream\"/>\n";
         stream << "</Types>";
 
         std::string out = stream.str();
@@ -8918,8 +8928,6 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
                 if (save_gcode)
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << GCODE_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << std::boolalpha << xml_escape(plate_data->gcode_file) << "\"/>\n";
-                if (save_gcode && !plate_data->preview_gcode_file.empty())
-                    stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PREVIEW_GCODE_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << xml_escape(plate_data->preview_gcode_file) << "\"/>\n";
                 if (!plate_data->gcode_file.empty()) {
                     gcode_paths.push_back(plate_data->gcode_file);
                 }
@@ -9465,14 +9473,6 @@ bool _BBS_3MF_Exporter::_add_gcode_file_to_archive(mz_zip_archive& archive, cons
                 }
                 mz_zip_writer_add_staged_finish(&context);
             }
-            if (!plate_data->preview_gcode_file.empty()) {
-                const std::string preview_in_3mf = "Metadata/plate_" + std::to_string(plate_data->plate_index + 1) + "_helio_preview.gcode";
-                if (!mz_zip_writer_add_file(&archive, preview_in_3mf.c_str(), plate_data->preview_gcode_file.c_str(), nullptr, 0, MZ_DEFAULT_COMPRESSION)) {
-                    boost::unique_lock l(mutex);
-                    result = false;
-                }
-                plate_data->preview_gcode_file = preview_in_3mf;
-            }
             void *ppBuf; size_t pSize;
             mz_zip_writer_finalize_heap_archive(&archive, &ppBuf, &pSize);
             mz_zip_writer_end(&archive);
@@ -9480,15 +9480,21 @@ bool _BBS_3MF_Exporter::_add_gcode_file_to_archive(mz_zip_archive& archive, cons
             mz_zip_reader_init_mem(&archive, ppBuf, pSize, 0);
             {
                 boost::unique_lock l(mutex);
-                for (mz_uint entry = 0; entry < mz_zip_reader_get_num_files(&archive); ++entry) {
-                    if (!mz_zip_writer_add_from_zip_reader(&root_archive, &archive, entry))
-                        result = false;
-                }
+                if (!mz_zip_writer_add_from_zip_reader(&root_archive, &archive, 0))
+                    result = false;
             }
             mz_zip_reader_end(&archive);
             BOOST_LOG_TRIVIAL(info) << boost::format("store  %1% to 3mf %2%\n") % PathSanitizer::sanitize(src_gcode_file) % PathSanitizer::sanitize(gcode_in_3mf);
         }
     });
+
+    if (result && m_save_preview_gcode) {
+        for (const PlateData* plate : plate_data_list2) {
+            if (!plate->preview_gcode_file.empty() && boost::filesystem::is_regular_file(plate->preview_gcode_file) &&
+                !_add_file_to_archive(archive, plate->gcode_file + PREVIEW_GCODE_EXTENSION, plate->preview_gcode_file))
+                return false;
+        }
+    }
     return result;
 }
 

@@ -7865,9 +7865,12 @@ int PartPlateList::load_gcode_files()
                 boost::filesystem::exists(m_plate_list[i]->m_gcode_path_from_3mf);
             if (!use_preview)
                 m_plate_list[i]->m_preview_gcode_path_from_3mf.clear();
-            const std::string filename = use_preview ? preview_path : m_plate_list[i]->m_gcode_path_from_3mf;
-            if (!m_plate_list[i]->load_gcode_from_file(filename))
+            // As in OrcaSlicer, the printable file stays the plate's G-code path (a new slice
+            // overwrites it); the preview is only what the viewer parses.
+            if (!m_plate_list[i]->load_gcode_from_file(m_plate_list[i]->m_gcode_path_from_3mf))
 				ret ++;
+            if (use_preview)
+                m_plate_list[i]->m_gcode_result->filename = preview_path;
 		}
 	}
 
