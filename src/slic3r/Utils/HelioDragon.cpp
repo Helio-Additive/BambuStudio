@@ -580,21 +580,15 @@ void HelioQuery::request_print_priority_options(
     const std::string& helio_api_key,
     const std::string& material_id,
     std::function<void(GetPrintPriorityOptionsResult)> callback,
-    boost::optional<bool> is_multi_material
+    bool is_multi_material
 )
 {
     nlohmann::json request;
     request["variables"] = {{"materialId", material_id}};
-    if (is_multi_material.has_value()) {
-        request["query"] = "query GetPrintPriorityOptions($materialId: ID!, $isMultiMaterial: Boolean) { printPriorityOptions(materialId: $materialId, isMultiMaterial: $isMultiMaterial) { value label isAvailable description } }";
-        request["variables"]["isMultiMaterial"] = *is_multi_material;
-    } else {
-        // Keep the V2 query compatible with APIs that do not support the new argument.
-        request["query"] = "query GetPrintPriorityOptions($materialId: ID!) { printPriorityOptions(materialId: $materialId) { value label isAvailable description } }";
-    }
+    request["query"] = "query GetPrintPriorityOptions($materialId: ID!, $isMultiMaterial: Boolean) { printPriorityOptions(materialId: $materialId, isMultiMaterial: $isMultiMaterial) { value label isAvailable description } }";
+    request["variables"]["isMultiMaterial"] = is_multi_material;
     std::string query_body = request.dump();
-    // -1: V2 (argument omitted), 0: V3 single material, 1: V3 multi-material.
-    const auto cache_key = std::make_pair(material_id, is_multi_material ? int(*is_multi_material) : -1);
+    const auto cache_key = std::make_pair(material_id, int(is_multi_material));
     const bool is_china = GUI::wxGetApp().app_config->get("region") == "China";
 
     std::uint64_t cache_generation = 0;
@@ -717,12 +711,12 @@ void HelioQuery::request_print_priority_options(
 
 std::vector<HelioQuery::PrintPriorityOption> HelioQuery::get_cached_print_priority_options(
     const std::string& material_id,
-    boost::optional<bool> is_multi_material
+    bool is_multi_material
 )
 {
     HelioPrintPriorityCacheState& cache = helio_print_priority_cache_state();
     std::lock_guard<std::mutex> lock(cache.mutex);
-    auto it = global_print_priority_cache.find(std::make_pair(material_id, is_multi_material ? int(*is_multi_material) : -1));
+    auto it = global_print_priority_cache.find(std::make_pair(material_id, int(is_multi_material)));
     if (it != global_print_priority_cache.end()) {
         return it->second;
     }
@@ -1343,38 +1337,6 @@ HelioQuery::CreateGCodeResult helio_create_gcode_and_poll(const std::string& hel
 }
 
 } // namespace
-
-// V2: single material — createGcodeV2 mutation
-HelioQuery::CreateGCodeResult HelioQuery::create_gcode(const std::string key,
-                                                       const std::string helio_api_url,
-                                                       const std::string helio_api_key,
-                                                       const std::string printer_id,
-                                                       const std::string filament_id,
-                                                       const std::string idempotency_key,
-                                                       std::function<bool()> should_cancel)
-{
-    const std::string effective_idempotency_key = idempotency_key.empty() ? helio_generate_idempotency_key() : idempotency_key;
-    std::string query_body_template = R"( {
-			"query": "mutation CreateGcode($input: CreateGcodeInputV2!) { createGcodeV2(input: $input) { id name sizeKb status progress } }",
-			"variables": {
-			  "input": {
-				"name": "%1%",
-				"printerId": "%2%",
-				"materialId": "%3%",
-				"gcodeKey": "%4%",
-				"isSingleShell": true
-			  }
-			}
-		  } )";
-
-    std::vector<std::string> key_split;
-    boost::split(key_split, key, boost::is_any_of("/"));
-    const std::string gcode_name = key_split.back();
-    const std::string query_body = (boost::format(query_body_template) % gcode_name % printer_id % filament_id % key).str();
-    return helio_create_gcode_and_poll(helio_api_url, helio_api_key, query_body,
-                                       "createGcodeV2", effective_idempotency_key,
-                                       should_cancel);
-}
 
 // V3: multi-material — createGcodeV3 mutation
 HelioQuery::CreateGCodeResult HelioQuery::create_gcode_v3(const std::string key,
@@ -2636,18 +2598,11 @@ void HelioBackgroundProcess::helio_threaded_process_start(std::mutex&           
 
             const std::string create_gcode_idempotency_key = helio_generate_idempotency_key();
             HelioQuery::CreateGCodeResult create_gcode_res;
-            if (use_v3) {
-                create_gcode_res = HelioQuery::create_gcode_v3(create_presigned_url_res.key, helio_api_url,
-                                                               helio_api_key, printer_id, materials,
-                                                               is_multi_color, is_multi_material,
-                                                               create_gcode_idempotency_key,
-                                                               [this]() { return was_canceled(); });
-            } else {
-                create_gcode_res = HelioQuery::create_gcode(create_presigned_url_res.key, helio_api_url,
-                                                            helio_api_key, printer_id, filament_id,
-                                                            create_gcode_idempotency_key,
-                                                            [this]() { return was_canceled(); });
-            }
+            create_gcode_res = HelioQuery::create_gcode_v3(create_presigned_url_res.key, helio_api_url,
+                                                           helio_api_key, printer_id, materials,
+                                                           is_multi_color, is_multi_material,
+                                                           create_gcode_idempotency_key,
+                                                           [this]() { return was_canceled(); });
 
             if (action == 0) {
                 create_simulation_step(create_gcode_res, notification_manager);

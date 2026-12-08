@@ -1422,7 +1422,7 @@ void HelioInputDialog::update_mode_card_styling(int selected_action)
 }
 
  HelioInputDialog::HelioInputDialog(wxWindow *parent /*= nullptr*/, const std::string& material_id /*= ""*/,
-                                     boost::optional<bool> is_multi_material)
+                                     bool is_multi_material)
     : DPIDialog(static_cast<wxWindow *>(wxGetApp().mainframe), wxID_ANY, wxString("Helio Additive"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX),
       m_material_id(material_id), m_is_multi_material(is_multi_material)
 {
