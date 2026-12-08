@@ -5,6 +5,8 @@ add_executable(${_TEST_NAME}_tests
     helio_support_data_tests.cpp
     helio_recent_runs_tests.cpp
     helio_warpage_values_tests.cpp
+    helio_gcode_tests.cpp
+    helio_3mf_preview_gcode_tests.cpp
     webview_security_tests.cpp
     )
 

@@ -36,6 +36,8 @@ TEST_CASE("Bambu 3MF keeps annotated preview separate from printer payload", "[3
         std::ofstream(preview_path, std::ios::binary) << preview;
 
     Model model;
+    // The writer stages config files in the model's backup folder.
+    model.set_backup_path((dir / "backup").string());
     DynamicPrintConfig config;
     config.apply(FullPrintConfig::defaults());
     PlateData plate;
