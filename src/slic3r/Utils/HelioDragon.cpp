@@ -3154,15 +3154,15 @@ void HelioBackgroundProcess::save_downloaded_gcodes_and_load_preview(
                         bool stale = false;
                         std::error_code rename_error;
                         {
-                            // Serialize the generation check with begin_action()/stop() so a stale run
-                            // cannot overwrite the output of the current action.
                             std::lock_guard<std::mutex> lock(m_mutex);
                             stale = action_generation != m_action_generation;
-                            if (!stale)
-                                rename_error = Slic3r::rename_file(partial_path, destination);
                         }
                         if (stale)
                             break;
+                        // Rename outside m_mutex: on Windows rename_file can retry for seconds, and
+                        // the GUI thread takes m_mutex every frame. The destination name carries
+                        // this run's generation, so a stale run cannot overwrite a newer run's file.
+                        rename_error = Slic3r::rename_file(partial_path, destination);
                         if (!rename_error) {
                             BOOST_LOG_TRIVIAL(info) << "Helio " << variant << " GCode download completed: bytes=" << downloaded_size;
                             break;

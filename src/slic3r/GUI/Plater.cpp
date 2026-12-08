@@ -15006,6 +15006,10 @@ void Plater::priv::delete_all_objects_from_model()
 
 void Plater::priv::reset(bool apply_presets_change)
 {
+    // A Helio run belongs to the project it was started in. Stop it here, or the
+    // plate lock would carry over into the new project with no way to cancel.
+    q->stop_helio_process();
+
     Plater::TakeSnapshot snapshot(q, "Reset Project", UndoRedo::SnapshotType::ProjectSeparator);
 
     clear_warnings();
@@ -20575,7 +20579,8 @@ void Plater::priv::on_action_slice_all(SimpleEvent&)
 
         Model::setExtruderParams(config, filament_count);
         Model::setPrintSpeedTable(config, print_config);
-        if (!q->can_select_plate(0))
+        // Slice-all walks every plate, so it cannot start while Helio holds one.
+        if (!check_helio_plate_switch())
             return;
         m_slice_all = true;
         m_slice_all_only_has_gcode = true;
