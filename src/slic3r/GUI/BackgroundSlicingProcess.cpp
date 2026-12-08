@@ -229,7 +229,19 @@ void BackgroundSlicingProcess::process_fff()
 		else {
 			// Parse the annotated artifact for display; exports still use m_temp_output_path.
             const std::string preview_path = this->get_current_plate()->get_gcode_result()->filename;
-            m_fff_print->export_gcode_from_previous_file(preview_path, m_gcode_result, [this](const ThumbnailsParams& params) { return this->render_thumbnails(params); });
+            auto thumbnail_cb = [this](const ThumbnailsParams& params) { return this->render_thumbnails(params); };
+            bool preview_loaded = false;
+            if (preview_path != m_temp_output_path) {
+                try {
+                    m_fff_print->export_gcode_from_previous_file(preview_path, m_gcode_result, thumbnail_cb);
+                    preview_loaded = m_gcode_result->moves.size() > 1; // The first move is a placeholder.
+                } catch (const Slic3r::RuntimeError& e) {
+                    BOOST_LOG_TRIVIAL(warning) << e.what();
+                }
+            }
+            // A corrupt preview must not block the plate: load the printable file instead.
+            if (!preview_loaded)
+                m_fff_print->export_gcode_from_previous_file(m_temp_output_path, m_gcode_result, thumbnail_cb);
 			BOOST_LOG_TRIVIAL(info) << boost::format("export_gcode_from_previous_file from %1% finished")% preview_path;
 		}
 	}

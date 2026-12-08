@@ -9490,7 +9490,7 @@ bool _BBS_3MF_Exporter::_add_gcode_file_to_archive(mz_zip_archive& archive, cons
 
     if (result && m_save_preview_gcode) {
         for (const PlateData* plate : plate_data_list2) {
-            if (!plate->preview_gcode_file.empty() &&
+            if (!plate->preview_gcode_file.empty() && boost::filesystem::is_regular_file(plate->preview_gcode_file) &&
                 !_add_file_to_archive(archive, plate->gcode_file + PREVIEW_GCODE_EXTENSION, plate->preview_gcode_file))
                 return false;
         }
