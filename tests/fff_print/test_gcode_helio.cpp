@@ -225,6 +225,97 @@ TEST_CASE("Warpage-only metadata identifies Helio G-code", "[GCode][Helio]")
     CHECK_THAT(extrusion_at(moves, 10.0f).warpage_hull_shrinkage, WithinAbs(0.2110f, 0.000001f));
 }
 
+TEST_CASE("Standalone warpage metadata covers every arc segment without crossing layers", "[GCode][Helio]")
+{
+    const auto moves = process_gcode(
+        "M83\n"
+        "; CHANGE_LAYER\n"
+        "G1 Z0.4\n"
+        "G1 X1 Y0\n"
+        "G3 X0 Y1 I-1 J0 E1 ;helioadditive=(ti.max=-0.2,ti.min=-0.2,ti.mean=-0.2)\n"
+        ";helioadditive=(whs=0.0644)\n"
+        "; CHANGE_LAYER\n"
+        "G1 Z0.6\n"
+        "G1 X11 Y0\n"
+        "G2 X10 Y-1 I-1 J0 E1 ;helioadditive=(ti.max=-0.18,ti.min=-0.18,ti.mean=-0.18)\n"
+        ";helioadditive=(whs=0.0311)\n"
+        "; CHANGE_LAYER\n"
+        "G1 Z0.8\n"
+        "G1 X21 Y0\n"
+        "G3 X20 Y1 I-1 J0 E1 ;helioadditive=(whs=0.0003)\n");
+
+    // Unlike Orca, each G2/G3 stays one arc move here (its segments are
+    // interpolation points of that move), so there is one extrusion per layer.
+    const std::array<float, 3> expected_whs = { 0.0644f, 0.0311f, 0.0003f };
+    size_t arcs = 0;
+    for (const auto& move : moves) {
+        if (move.type != EMoveType::Extrude)
+            continue;
+        REQUIRE(arcs < expected_whs.size());
+        CHECK(move.is_arc_move());
+        CHECK_THAT(move.warpage_hull_shrinkage, WithinAbs(expected_whs[arcs], 0.000001f));
+        ++arcs;
+    }
+    CHECK(arcs == expected_whs.size());
+}
+
+TEST_CASE("Standalone warpage metadata survives planner vertex insertions", "[GCode][Helio]")
+{
+    std::string gcode = "M83\nG1 Z0.2\n";
+    // Index expectations by the source motion line, including non-motion lines.
+    std::vector<float> expected_by_line(3, NAN);
+    auto append = [&](const std::string& line, float value = NAN) {
+        gcode += line + "\n";
+        expected_by_line.push_back(value);
+    };
+    for (int layer = 0; layer < 3; ++layer) {
+        append("; CHANGE_LAYER");
+        append("G1 Z" + std::to_string(0.2 * (layer + 1)));
+        // Distinct per-move values detect overwrites both within a layer and
+        // across its boundary.
+        for (int i = 0; i < 400; ++i) {
+            const float value = float(layer * 400 + i + 1) / 2000.0f;
+            append("G1 X" + std::to_string(i % 2 ? 20 : 0) +
+                   " Y" + std::to_string(layer * 10 + i % 3) + " E0.5 F6000", value);
+            append(";helioadditive=(wdm=" + std::to_string(value) +
+                   ",wdx=" + std::to_string(value) + ",wdy=" + std::to_string(value) +
+                   ",wdz=" + std::to_string(value) + ",wr=" + std::to_string(value) +
+                   ",wtg=" + std::to_string(value) + ",wts=" + std::to_string(value) +
+                   ",whs=" + std::to_string(value) + ",wls=" + std::to_string(value) + ")");
+        }
+    }
+    const auto moves = process_gcode(gcode.c_str());
+    size_t extrusions = 0;
+    for (const auto& move : moves) {
+        if (move.type != EMoveType::Extrude)
+            continue;
+        ++extrusions;
+        REQUIRE(move.gcode_id < expected_by_line.size());
+        const float expected = expected_by_line[move.gcode_id];
+        REQUIRE(std::isfinite(expected));
+        for (float value : move.warpage_values())
+            CHECK_THAT(value, WithinAbs(expected, 0.000001f));
+    }
+    // Moves here have no layer ID or internal_only flag (the planner inserts
+    // no vertices), so Orca's checks on those have no equivalent. The very
+    // first G1 does not travel and is therefore not an extrusion.
+    CHECK(extrusions >= 1199);
+}
+
+TEST_CASE("Helio fixtures isolate and restore the printer tag mode", "[GCode][Helio]")
+{
+    const bool initial_mode = GENERATE(false, true);
+    const ScopedPrinterTagMode caller_mode(initial_mode);
+    const auto moves = process_gcode(
+        "M83\n"
+        "; CHANGE_LAYER\nG1 Z0.2\nG1 X10 E1\n;helioadditive=(whs=0.2)\n"
+        "; CHANGE_LAYER\nG1 Z0.4\nG1 X20 E1\n;helioadditive=(whs=0.4)\n");
+    CHECK(GCodeProcessor::s_IsBBLPrinter == initial_mode);
+    // Moves here have no layer ID; check each layer's own value instead.
+    CHECK_THAT(extrusion_at(moves, 10.0f).warpage_hull_shrinkage, WithinAbs(0.2f, 0.000001f));
+    CHECK_THAT(extrusion_at(moves, 20.0f).warpage_hull_shrinkage, WithinAbs(0.4f, 0.000001f));
+}
+
 TEST_CASE("Standalone warpage metadata after a no-op does not annotate an event", "[GCode][Helio]")
 {
     const auto tag = GENERATE("; COLOR_CHANGE,T0,#FF0000", "; PAUSE_PRINTING", "; CUSTOM_GCODE");
@@ -244,6 +335,34 @@ TEST_CASE("Standalone warpage metadata after a no-op does not annotate an event"
     CHECK_THAT(extrusion_at(moves, 10.0f).warpage_hull_shrinkage, WithinAbs(0.2f, 0.000001f));
 }
 
+TEST_CASE("Standalone warpage metadata does not annotate events sharing the move ID", "[GCode][Helio]")
+{
+    const auto tag = GENERATE("; COLOR_CHANGE,T0,#FF0000", "; PAUSE_PRINTING", "; CUSTOM_GCODE");
+    const std::string gcode = std::string("M83\nG1 Z0.2\n") + tag +
+        "\nG1 X10 E1\n"
+        ";helioadditive=(wdm=0.2,wdx=0.2,wdy=0.2,wdz=0.2,wr=0.2,wtg=0.2,wts=0.2,whs=0.2,wls=0.2)\n";
+    const auto moves = process_gcode(gcode.c_str());
+    const auto& extrusion = extrusion_at(moves, 10.0f);
+    size_t events = 0;
+    for (const auto& move : moves) {
+        const bool is_event = move.type == EMoveType::Color_change || move.type == EMoveType::Pause_Print ||
+                              move.type == EMoveType::Custom_GCode;
+        if (!is_event && &move != &extrusion)
+            continue;
+        if (is_event) {
+            ++events;
+            REQUIRE(move.gcode_id == extrusion.gcode_id);
+        }
+        for (float value : move.warpage_values()) {
+            if (is_event)
+                CHECK(std::isnan(value));
+            else
+                CHECK_THAT(value, WithinAbs(0.2f, 0.000001f));
+        }
+    }
+    REQUIRE(events == 1);
+}
+
 TEST_CASE("Warpage percentiles accept complete finite numbers", "[GCode][Helio]")
 {
     std::array<float, 2> percentiles;
@@ -258,7 +377,7 @@ TEST_CASE("Warpage percentiles accept complete finite numbers", "[GCode][Helio]"
 TEST_CASE("Invalid warpage percentiles preserve the previous value", "[GCode][Helio]")
 {
     const size_t field = GENERATE(size_t(0), size_t(1));
-    const auto invalid = GENERATE("", "abc", "0.5xyz", "nan", "inf", "-inf", "1e999");
+    const auto invalid = GENERATE("", "abc", "0.5xyz", "nan", "inf", "-inf", "1e40", "1e999");
     const bool has_previous = GENERATE(false, true);
     const std::string tag = field == 0 ? "; WARPAGE_WDM_P95=" : "; WARPAGE_WHS_P95=";
     const std::string gcode = std::string("M83\nG1 X1 E1\n") +

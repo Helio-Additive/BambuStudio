@@ -487,6 +487,8 @@ namespace Slic3r {
                 Range thermal_index_mean{ -100.0f, 100.0f, BaseRenderer::Thermal_Index_Range_Colors };
                 std::array<Range, 9> warpage;
                 std::array<bool, 9> warpage_available{};
+                // The G-code has thermal index values (a warpage-only file does not).
+                bool thermal_index_available{ false };
                 void load_warpage(const GCodeProcessorResult& result);
                 // end helio
 
@@ -505,6 +507,7 @@ namespace Slic3r {
                     thermal_index_mean.reset();
                     for (auto& range : warpage) range.reset();
                     warpage_available.fill(false);
+                    thermal_index_available = false;
                     // end helio
                 }
             };
