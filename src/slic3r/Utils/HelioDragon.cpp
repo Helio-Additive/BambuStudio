@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cstdint>
 #include <ctime>
+#include <set>
 #include <sstream>
 #include <thread>
 #include "libslic3r/Log.hpp"
@@ -746,6 +747,21 @@ std::string HelioQuery::get_helio_api_url()
         helio_api_url = GUI::wxGetApp().app_config->get("helio_api_other");
     }
     return helio_api_url;
+}
+
+std::string HelioQuery::wiki_url(const std::string& page, const std::string& language)
+{
+    // Pages with no Chinese version stay English. Empty on 2026-12-07: every page the
+    // slicer links to exists under /zh/. Add a page here if its /zh/ URL returns 404.
+    static const std::set<std::string> english_only {};
+    const bool chinese = language.compare(0, 2, "zh") == 0 && english_only.count(page) == 0;
+    return std::string("https://wiki.helioadditive.com/") + (chinese ? "zh/" : "en/") + page;
+}
+
+std::string HelioQuery::wiki_url(const std::string& page)
+{
+    // The loaded locale, not app_config "language": it also covers following the system language.
+    return wiki_url(page, GUI::into_u8(GUI::wxGetApp().current_language_code()));
 }
 
 std::string HelioQuery::get_helio_pat()

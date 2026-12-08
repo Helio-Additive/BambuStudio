@@ -18614,7 +18614,7 @@ public:
         option2_sizer->Add(option2_desc, 0, wxEXPAND | wxLEFT | wxRIGHT, wxWindowBase::FromDIP(16, this));
 
         wxHyperlinkCtrl* supported_materials_link = new wxHyperlinkCtrl(option2_box, wxID_ANY,
-            _L("See supported materials"), "https://wiki.helioadditive.com/en/supportedprinters",
+            _L("See supported materials"), HelioQuery::wiki_url("supportedprinters"),
             wxDefaultPosition, wxDefaultSize, wxHL_DEFAULT_STYLE);
         option2_sizer->Add(supported_materials_link, 0, wxLEFT | wxRIGHT, wxWindowBase::FromDIP(16, this));
         option2_sizer->AddSpacer(wxWindowBase::FromDIP(12, this));
@@ -19153,7 +19153,7 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
                     option2_sizer->Add(option2_desc, 0, wxEXPAND | wxLEFT | wxRIGHT, wxWindowBase::FromDIP(16, this));
 
                     wxHyperlinkCtrl* supported_printers_link = new wxHyperlinkCtrl(option2_box, wxID_ANY,
-                        _L("See supported printers"), "https://wiki.helioadditive.com/en/supportedprinters",
+                        _L("See supported printers"), HelioQuery::wiki_url("supportedprinters"),
                         wxDefaultPosition, wxDefaultSize, wxHL_DEFAULT_STYLE);
                     option2_sizer->Add(supported_printers_link, 0, wxLEFT | wxRIGHT, wxWindowBase::FromDIP(16, this));
                     option2_sizer->AddSpacer(wxWindowBase::FromDIP(12, this));

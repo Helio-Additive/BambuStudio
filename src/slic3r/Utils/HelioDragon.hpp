@@ -294,6 +294,11 @@ public:
 
     static std::string get_helio_api_url();
     static std::string get_helio_pat();
+    // URL of a Helio wiki page ("home", "FAQ", ...). The wiki has English and Chinese only:
+    // a Chinese UI language (zh_CN, zh_TW, ...) opens /zh/, every other language /en/.
+    static std::string wiki_url(const std::string& page, const std::string& language);
+    // Same, for the language the UI is shown in.
+    static std::string wiki_url(const std::string& page);
     static void set_helio_pat(std::string pat);
     static bool request_supported_data(const std::string& helio_api_url,
                                        const std::string& helio_api_key,

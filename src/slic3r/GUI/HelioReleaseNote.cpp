@@ -643,7 +643,7 @@ void HelioStatementDialog::create_pat_page()
             wxString tutorial_msg = _L("Add an object to the build plate, select a material and printer that Helio supports, then slice.");
             tutorial_msg += "\n\n";
             wxString hypertext = _L("Supported printers and materials");
-            std::string url = "https://wiki.helioadditive.com/en/supportedprinters";
+            std::string url = HelioQuery::wiki_url("supportedprinters");
             wxGetApp().plater()->get_notification_manager()->push_notification(
                 NotificationType::CustomNotification,
                 NotificationManager::NotificationLevel::HintNotificationLevel,
@@ -1878,7 +1878,7 @@ void HelioInputDialog::update_mode_card_styling(int selected_action)
     buy_now_button->Bind(wxEVT_LEAVE_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_ARROW); });
     buy_now_button->Hide();
 
-    buy_now_link = new LinkLabel(card_account_status, _L("Manage Account"), "https://wiki.helioadditive.com/");
+    buy_now_link = new LinkLabel(card_account_status, _L("Manage Account"), HelioQuery::wiki_url("home"));
     buy_now_link->SeLinkLabelFColour(wxColour(175, 124, 255));
 #ifdef __WXMSW__
     buy_now_link->SeLinkLabelBColour(card_account_status->GetBackgroundColour());
@@ -2103,7 +2103,7 @@ void HelioInputDialog::update_mode_card_styling(int selected_action)
     last_tid_panel->Fit();
 
     /*helio wiki - placed inside simulation card for simulation mode*/
-    helio_wiki_link = new LinkLabel(card_simulation, _L("Click for more details"), wxGetApp().app_config->get("language") =="zh_CN"? "https://wiki.helioadditive.com/zh/home" : "https://wiki.helioadditive.com/en/home");
+    helio_wiki_link = new LinkLabel(card_simulation, _L("Click for more details"), HelioQuery::wiki_url("home"));
     helio_wiki_link->SeLinkLabelFColour(theme.purple);
 #ifdef __WXMSW__
     helio_wiki_link->SeLinkLabelBColour(card_simulation->GetBackgroundColour());
@@ -2240,7 +2240,7 @@ void HelioInputDialog::update_action(int action)
         panel_pay_optimization->Hide();
         panel_optimization->Hide();
         m_button_confirm->Enable();
-        helio_wiki_link->setLinkUrl(wxGetApp().app_config->get("language") == "zh_CN" ? "https://wiki.helioadditive.com/zh/home" : "https://wiki.helioadditive.com/en/home");
+        helio_wiki_link->setLinkUrl(HelioQuery::wiki_url("home"));
 
         BOOST_LOG_TRIVIAL(info) << "last simulation trace id:" << Slic3r::HelioQuery::last_simulation_trace_id;
 
@@ -2377,7 +2377,7 @@ void HelioInputDialog::update_action(int action)
         panel_simulation->Hide();
         buy_now_link->Show();
         buy_now_button->Show();
-        helio_wiki_link->setLinkUrl(wxGetApp().app_config->get("language") == "zh_CN" ? "https://wiki.helioadditive.com/zh/optimization/quick-start" : "https://wiki.helioadditive.com/en/optimization/quick-start");
+        helio_wiki_link->setLinkUrl(HelioQuery::wiki_url("bambu-studio"));
 
         if (support_optimization == 0) {
             panel_pay_optimization->Hide();
@@ -2453,7 +2453,7 @@ void HelioInputDialog::show_advanced_mode()
 
 void HelioInputDialog::on_unlimited_click(wxMouseEvent& e)
 {
-    wxString url = "https://wiki.helioadditive.com/en/policies/fair";
+    wxString url = HelioQuery::wiki_url("fair-use-policy");
     wxLaunchDefaultBrowser(url);
     e.Skip();
 }
@@ -3077,7 +3077,7 @@ HelioPatNotEnoughDialog::HelioPatNotEnoughDialog(wxWindow* parent /*= nullptr*/)
     text->SetMaxSize(wxSize(FromDIP(450), -1));
     text->Wrap(FromDIP(450));
 
-    auto helio_wiki_link = new LinkLabel(this, _L("Click for more details"), wxGetApp().app_config->get("language") =="zh_CN"? "https://wiki.helioadditive.com/zh/home" : "https://wiki.helioadditive.com/en/home");
+    auto helio_wiki_link = new LinkLabel(this, _L("Click for more details"), HelioQuery::wiki_url("home"));
     helio_wiki_link->SeLinkLabelFColour(wxColour(0, 174, 66));
 #ifdef __WXMSW__
     helio_wiki_link->SeLinkLabelBColour(GetBackgroundColour());
@@ -3282,7 +3282,7 @@ HelioRatingDialog::HelioRatingDialog(wxWindow *parent, int original, int optimiz
 
     /*helio wiki*/
     auto helio_wiki_link = new LinkLabel(this, _L("Click for more details"),
-                                    wxGetApp().app_config->get("language") == "zh_CN" ? "https://wiki.helioadditive.com/zh/home" : "https://wiki.helioadditive.com/en/home");
+                                    HelioQuery::wiki_url("home"));
     helio_wiki_link->SeLinkLabelFColour(wxColour(175, 124, 255));
 #ifdef __WXMSW__
     helio_wiki_link->SeLinkLabelBColour(GetBackgroundColour());
@@ -4195,7 +4195,7 @@ void HelioSimulationResultsDialog::create_fix_suggestions_section(wxBoxSizer* pa
         auto link1 = new Label(m_learn_more_content, Label::Body_13, _L("Helio Flowchart"));
         link1->SetForegroundColour(theme.purple);
         link1->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
-            wxLaunchDefaultBrowser("https://wiki.helioadditive.com/en/print-debugging-flow-chart");
+            wxLaunchDefaultBrowser(HelioQuery::wiki_url("print-debugging-flow-chart"));
         });
         link1->Bind(wxEVT_ENTER_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_HAND); });
         link1->Bind(wxEVT_LEAVE_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_ARROW); });
@@ -4206,7 +4206,7 @@ void HelioSimulationResultsDialog::create_fix_suggestions_section(wxBoxSizer* pa
             auto link2 = new Label(m_learn_more_content, Label::Body_13, _L("Fixing cold prints"));
             link2->SetForegroundColour(theme.purple);
             link2->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
-                wxLaunchDefaultBrowser("https://wiki.helioadditive.com/en/fixing-cold-prints");
+                wxLaunchDefaultBrowser(HelioQuery::wiki_url("fixing-cold-prints"));
             });
             link2->Bind(wxEVT_ENTER_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_HAND); });
             link2->Bind(wxEVT_LEAVE_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_ARROW); });
