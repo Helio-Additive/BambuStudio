@@ -10538,6 +10538,7 @@ public:
     BackgroundSlicingProcess    background_process;
     HelioBackgroundProcess      helio_background_process;
     bool helio_using_reference_material { false }; // True when user selected a reference material for unsupported filament
+    bool helio_using_reference_printer { false }; // True when user selected a reference printer for an unsupported printer
     bool suppressed_backround_processing_update { false };
     // UIThreadWorker can be used as a replacement for BoostThreadWorker if
     // no additional worker threads are desired (useful for debugging or profiling)
@@ -11065,6 +11066,7 @@ public:
     void on_helio_processing_complete(HelioCompletionEvent &);
     void on_helio_processing_start(HelioActionEvent &);
     void on_helio_input_dlg(SimpleEvent &);
+    bool check_helio_plate_switch();
     void on_helio_process(const PartPlate* expected_plate);
     void on_action_publish(wxCommandEvent &evt);
     bool confirm_send_only_gcode();
@@ -17913,9 +17915,11 @@ void Plater::priv::on_process_completed(SlicingProcessCompletedEvent &evt)
         m_cur_slice_plate++;
 
         q->Freeze();
-        q->select_plate(m_cur_slice_plate);
-        partplate_list.select_plate_view();
-        int ret = q->start_next_slice();
+        int ret = q->select_plate(m_cur_slice_plate);
+        if (ret == 0) {
+            partplate_list.select_plate_view();
+            ret = q->start_next_slice();
+        }
         if (ret) {
             BOOST_LOG_TRIVIAL(info) << boost::format("slicing all, plate %1% can not be sliced, will stop")%m_cur_slice_plate;
             m_is_slicing = false;
@@ -17946,7 +17950,7 @@ void Plater::priv::on_action_add(SimpleEvent&)
 //BBS: add plate from toolbar
 void Plater::priv::on_action_add_plate(SimpleEvent&)
 {
-    if (q != nullptr) {
+    if (q != nullptr && check_helio_plate_switch()) {
         partplate_list.add_plate();
         update();
 
@@ -18200,6 +18204,62 @@ static std::pair<std::string, size_t> match_printer_with_boundaries(
     }
 
     return std::make_pair(best_match_id, best_match_length);
+}
+
+// "Anycubic Kobra S1 Max 0.4 nozzle" -> "Anycubic Kobra S1 Max"
+static std::string strip_nozzle_from_preset_name(const std::string& preset_name)
+{
+    static const std::regex nozzle_re(R"(\s+\d+\.?\d*\s+[Nn]ozzle\s*$)");
+    std::string name = std::regex_replace(preset_name, nozzle_re, "");
+    boost::trim(name);
+    return name;
+}
+
+// printer_model is preferred because it is stable across nozzle variants, but a user
+// preset cloned from another vendor's system printer inherits that printer's
+// printer_model -- e.g. a "Signify Titan" preset carrying "Vzbot 330 AWD". So when
+// printer_model finds nothing, retry on the preset name with its nozzle suffix stripped.
+static std::string match_printer_by_preset_name_fallback(
+    const std::string& preset_name,
+    const std::string& printer_target_name,
+    const std::vector<HelioQuery::SupportedData>& supported_printers)
+{
+    const std::string name_target = strip_nozzle_from_preset_name(preset_name);
+    if (name_target.empty() || boost::iequals(name_target, printer_target_name))
+        return {};
+
+    BOOST_LOG_TRIVIAL(info) << "no match on '" << printer_target_name
+                            << "', retrying with preset name '" << name_target << "'";
+
+    // Unlike match_printer_with_boundaries(), which accepts any substring, require the
+    // supported name to sit on word boundaries: a preset name is free text, and
+    // "Signify Titanium" must not silently select "Signify Titan".
+    std::string target_lower = name_target;
+    boost::algorithm::to_lower(target_lower);
+    auto is_word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+
+    std::string best_id;
+    size_t best_length = 0;
+    for (const HelioQuery::SupportedData& pdata : supported_printers) {
+        if (pdata.native_name.empty()) continue;
+        std::string native_lower = pdata.native_name;
+        boost::algorithm::to_lower(native_lower);
+
+        for (size_t pos = target_lower.find(native_lower); pos != std::string::npos;
+             pos = target_lower.find(native_lower, pos + 1)) {
+            const size_t end = pos + native_lower.size();
+            const bool starts_on_boundary = pos == 0 || !is_word_char(target_lower[pos - 1]) || !is_word_char(native_lower.front());
+            const bool ends_on_boundary = end == target_lower.size() || !is_word_char(target_lower[end]) || !is_word_char(native_lower.back());
+            if (starts_on_boundary && ends_on_boundary) {
+                if (native_lower.size() > best_length) {
+                    best_length = native_lower.size();
+                    best_id = pdata.id;
+                }
+                break;
+            }
+        }
+    }
+    return best_id;
 }
 
 // Token-based matching for printers with modified preset names
@@ -19128,6 +19188,7 @@ int Plater::priv::update_helio_background_process_v2(std::string& printer_id, st
 int Plater::priv::update_helio_background_process_v2_once(std::string& printer_id, std::string& material_id)
 {
     helio_using_reference_material = false; // Reset at start (Issue D fix)
+    helio_using_reference_printer = false;
 
     notification_manager->close_notification_of_type(NotificationType::HelioSlicingError);
     PresetBundle *           preset_bundle     = wxGetApp().preset_bundle;
@@ -19154,8 +19215,11 @@ int Plater::priv::update_helio_background_process_v2_once(std::string& printer_i
     BOOST_LOG_TRIVIAL(info) << "preset_name = '" << preset_name << "', preset_pure_name = '" << preset_pure_name << "'";
     BOOST_LOG_TRIVIAL(info) << "supported_printers.size() = " << supported_printers->size();
 
+    const std::string printer_preset_name = preset_bundle->printers.get_edited_preset().name;
     std::string printer_target_name = preset_name;
     boost::trim(printer_target_name);
+    if (printer_target_name.empty())
+        printer_target_name = strip_nozzle_from_preset_name(printer_preset_name);
 
     if (printer_target_name.empty()) {
         GUI::MessageDialog msgdialog(nullptr, _L("Invalid printer preset. Unable to slice with Helio."), "", wxICON_WARNING | wxOK);
@@ -19164,7 +19228,6 @@ int Plater::priv::update_helio_background_process_v2_once(std::string& printer_i
     }
 
     bool helio_support = false;
-    bool helio_using_reference_printer = false;
 
     // Step 1: Try word-boundary matching
     auto [best_match_id, best_match_length] = match_printer_with_boundaries(
@@ -19174,6 +19237,17 @@ int Plater::priv::update_helio_background_process_v2_once(std::string& printer_i
         helio_support = true;
         printer_id = best_match_id;
         BOOST_LOG_TRIVIAL(info) << "Found word-boundary match! printer_id = " << printer_id;
+    }
+
+    // Step 1b: word-boundary match on the preset name, for presets whose printer_model
+    // was inherited from a different printer
+    if (!helio_support) {
+        std::string name_match_id = match_printer_by_preset_name_fallback(printer_preset_name, printer_target_name, *supported_printers);
+        if (!name_match_id.empty()) {
+            helio_support = true;
+            printer_id = name_match_id;
+            BOOST_LOG_TRIVIAL(info) << "Found preset-name match! printer_id = " << printer_id;
+        }
     }
 
     // Step 2: Token-based matching
@@ -19557,6 +19631,7 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
                                                         bool& is_multi_color, bool& is_multi_material)
 {
     helio_using_reference_material = false; // Reset at start (Issue D fix)
+    helio_using_reference_printer = false;
     notification_manager->close_notification_of_type(NotificationType::HelioSlicingError);
     PresetBundle *           preset_bundle     = wxGetApp().preset_bundle;
     std::string              preset_name       = preset_bundle->printers.get_edited_preset().get_printer_name(preset_bundle);
@@ -19584,8 +19659,11 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
     BOOST_LOG_TRIVIAL(info) << "supported_printers.size() = " << supported_printers->size();
 
     // For printer matching, use the full preset_name to handle modified names like "myBambu Lab H2Dsmells"
+    const std::string printer_preset_name = preset_bundle->printers.get_edited_preset().name;
     std::string printer_target_name = preset_name;
     boost::trim(printer_target_name);
+    if (printer_target_name.empty())
+        printer_target_name = strip_nozzle_from_preset_name(printer_preset_name);
 
     if (printer_target_name.empty()) {
         GUI::MessageDialog msgdialog(nullptr, _L("Invalid printer preset. Unable to slice with Helio."), "", wxICON_WARNING | wxOK);
@@ -19594,7 +19672,6 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
     }
 
     bool helio_support = false;
-    bool helio_using_reference_printer = false;
 
     // Step 1: Try word-boundary matching (similar to material matching logic)
     // This finds the best (longest) match to prefer specific printers over generic ones
@@ -19606,6 +19683,17 @@ int Plater::priv::update_helio_background_process_once(std::string& printer_id,
         helio_support = true;
         printer_id = best_match_id;
         BOOST_LOG_TRIVIAL(info) << "Found word-boundary match! printer_id = " << printer_id;
+    }
+
+    // Step 1b: word-boundary match on the preset name, for presets whose printer_model
+    // was inherited from a different printer
+    if (!helio_support) {
+        std::string name_match_id = match_printer_by_preset_name_fallback(printer_preset_name, printer_target_name, *supported_printers);
+        if (!name_match_id.empty()) {
+            helio_support = true;
+            printer_id = name_match_id;
+            BOOST_LOG_TRIVIAL(info) << "Found preset-name match! printer_id = " << printer_id;
+        }
     }
 
     // Step 2: If no match, try token-based matching for modified preset names
@@ -20299,8 +20387,8 @@ void Plater::priv::on_helio_process(const PartPlate* expected_plate)
             );
         }
 
-        // If user selected a reference material for unsupported filament, force "Slicer default" limits
-        if (helio_using_reference_material) {
+        // If user selected a reference material or reference printer, force "Slicer default" limits
+        if (helio_using_reference_material || helio_using_reference_printer) {
             dlg.set_force_slicer_default(true);
         }
 
@@ -20393,10 +20481,20 @@ void Plater::priv::on_helio_process(const PartPlate* expected_plate)
 void Plater::priv::on_helio_input_dlg(SimpleEvent &a)
 {
     const PartPlate* current_plate = partplate_list.get_curr_plate();
-    if (current_plate == nullptr || !current_plate->is_slice_result_valid() ||
-        !current_plate->can_slice() || q->only_gcode_mode() || q->using_exported_file() ||
-        sidebar->has_broken_mixed_filament(current_plate) || q->is_background_process_slicing())
+    if (current_plate == nullptr || q->is_background_process_slicing())
         return;
+    const bool no_source_project = q->only_gcode_mode() || q->using_exported_file();
+    if (!no_source_project && (!current_plate->can_slice() || sidebar->has_broken_mixed_filament(current_plate)))
+        return;
+    // Tell the user why Helio does not start instead of returning silently.
+    if (no_source_project || !current_plate->is_slice_result_valid()) {
+        MessageDialog dlg(nullptr,
+            no_source_project ? _L("Open the original model or project and slice it before starting Helio simulation or optimization.")
+                              : _L("Please slice the current plate before starting Helio simulation or optimization."),
+            _L("Execution Blocked"), wxOK | wxICON_WARNING | wxCENTRE);
+        dlg.ShowModal();
+        return;
+    }
 
     std::string helio_api_key = Slic3r::HelioQuery::get_helio_pat();
 
@@ -20477,6 +20575,8 @@ void Plater::priv::on_action_slice_all(SimpleEvent&)
 
         Model::setExtruderParams(config, filament_count);
         Model::setPrintSpeedTable(config, print_config);
+        if (!q->can_select_plate(0))
+            return;
         m_slice_all = true;
         m_slice_all_only_has_gcode = true;
         m_cur_slice_plate = 0;
@@ -25022,6 +25122,9 @@ int Plater::load_project(wxString const &filename2,
         return wxID_CANCEL;
     }
 
+    if (!p->check_helio_plate_switch())
+        return wxID_CANCEL;
+
     model().calib_pa_pattern.reset(nullptr);
     model().plates_custom_gcodes.clear();
 
@@ -26334,6 +26437,8 @@ void Plater::load_gcode(const wxString& filename)
         )
         return;
 
+    if (!p->check_helio_plate_switch())
+        return;
     m_last_loaded_gcode = filename;
 
     // BSS: create a new project when load_gcode, force close previous one
@@ -29214,20 +29319,21 @@ void Plater::reslice()
     record_slice_preset("slicing");
 }
 
-void Plater::stop_helio_process()
+bool Plater::stop_helio_process()
 {
     auto& helio = p->helio_background_process;
     const auto state = helio.get_state();
     const bool running = state == HelioBackgroundProcess::STATE_STARTED || state == HelioBackgroundProcess::STATE_RUNNING;
     // A finished worker can still have a completion event waiting on the UI thread.
     if (!running && state != HelioBackgroundProcess::STATE_FINISHED)
-        return;
+        return false;
 
     helio.reset(); // Invalidate queued events before any server request.
     if (helio.is_source_plate())
         p->partplate_list.get_curr_plate()->restore_staged_helio_result();
     if (running)
         helio.stop_current_helio_action();
+    return true;
 }
 
 void Plater::feedback_helio_process(float rating, std::string commend)
@@ -31446,9 +31552,32 @@ void Plater::apply_background_progress()
     }
 }
 
+// Plates stay locked while a Helio simulation or optimization runs: its result belongs to
+// the plate it was started on.
+bool Plater::priv::check_helio_plate_switch()
+{
+    if (!helio_background_process.is_running())
+        return true;
+
+    q->CallAfter([plater = q] {
+        if (!wxGetApp().is_closing()) {
+            MessageDialog(plater, _L("A Helio simulation or optimization task is in progress."), wxEmptyString, wxICON_NONE | wxOK).ShowModal();
+        }
+    });
+    return false;
+}
+
+bool Plater::can_select_plate(int plate_index)
+{
+    return plate_index == p->partplate_list.get_curr_plate_index() || p->check_helio_plate_switch();
+}
+
 //BBS: select Plate
 int Plater::select_plate(int plate_index, bool need_slice)
 {
+    if (!can_select_plate(plate_index))
+        return -1;
+
     int ret;
     BOOST_LOG_TRIVIAL(info) << boost::format("plate %1%, need_slice %2% ")%plate_index  %need_slice;
     take_snapshot("select partplate!");
@@ -31931,7 +32060,7 @@ bool Plater::force_ban_check_volume_bbox_state_with_extruder_area() {
 //BBS: select Plate by hover_id
 int Plater::select_plate_by_hover_id(int hover_id, bool right_click, bool isModidyPlateName, bool is_swap_plate)
 {
-    int ret;
+    int ret = 0; // callers now act on the result; orient/arrange can skip every assignment
     int action, plate_index;
 
     plate_index = hover_id / PartPlate::GRABBER_COUNT;
@@ -31943,6 +32072,8 @@ int Plater::select_plate_by_hover_id(int hover_id, bool right_click, bool isModi
     if (action == 0)
     {
         //select plate
+        if (!can_select_plate(plate_index))
+            return -1;
         ret = p->partplate_list.select_plate(plate_index);
         if (!ret) {
             SimpleEvent event(EVT_GLCANVAS_PLATE_SELECT);
@@ -32125,6 +32256,9 @@ int Plater::select_plate_by_hover_id(int hover_id, bool right_click, bool isModi
             ret = -1;
         }
     } else if (is_swap_plate) {
+        // moving a plate changes the plate order
+        if (!p->check_helio_plate_switch())
+            return -1;
         ret = select_plate(plate_index);
         if (!ret) {
             PlateMoveDialog dlg(this, wxID_ANY, _L("Move Plate"));
@@ -32168,6 +32302,8 @@ int Plater::delete_plate(int plate_index)
     if (plate_index == -1)
         index = p->partplate_list.get_curr_plate_index();
 
+    if (!p->check_helio_plate_switch())
+        return -1;
     take_snapshot("delete partplate");
     ret = p->partplate_list.delete_plate(index);
 
