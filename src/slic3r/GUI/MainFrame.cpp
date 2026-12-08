@@ -2184,6 +2184,7 @@ wxBoxSizer* MainFrame::create_side_tools()
         }
 
         if (e.GetInt() == expand_program_id) {
+            BOOST_LOG_TRIVIAL(info) << "Helio welcome button clicked";
             ExpandCenterDialog dlg;
             dlg.ShowModal();
         }
@@ -2196,10 +2197,16 @@ wxBoxSizer* MainFrame::create_side_tools()
         expand_program_holder->ShowExpandButton(expand_helio_id, false);
     }
 
-    // Set tooltip for Helio expand button
-    expand_program_holder->SetExpandButtonRichTooltip(expand_helio_id, "monitor_speed", _L("Unlock faster, more reliable, warp-free prints with Helio Additive."));
-    // Set tooltip for program expand button (same tooltip as Helio for consistency)
-    expand_program_holder->SetExpandButtonRichTooltip(expand_program_id, "monitor_speed", _L("Unlock faster, more reliable, warp-free prints with Helio Additive."));
+    // The Helio button and the program button show the same tooltip.
+    const wxString helio_tip = _L("Unlock faster, more reliable, warp-free prints with Helio Additive.");
+#ifdef __WXGTK__
+    // On X11 the rich tooltip is an override-redirect popup. It can stay on screen and users take it for the Helio dialog.
+    expand_program_holder->SetExpandButtonTooltip(expand_helio_id, helio_tip);
+    expand_program_holder->SetExpandButtonTooltip(expand_program_id, helio_tip);
+#else
+    expand_program_holder->SetExpandButtonRichTooltip(expand_helio_id, "monitor_speed", helio_tip);
+    expand_program_holder->SetExpandButtonRichTooltip(expand_program_id, "monitor_speed", helio_tip);
+#endif
 
     /*slice*/
     m_slice_select = eSlicePlate;
