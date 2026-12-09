@@ -82,6 +82,15 @@ jobs:
         with:
           path: ${{ matrix.deps_path }}
           key: tester-deps-${{ matrix.target }}-${{ steps.source.outputs.deps_tree }}
+      # download.osgeo.org is unreliable. Put the same file in place from a mirror; the dependency build still checks its SHA-256.
+      - name: Fetch the libtiff source from a mirror
+        if: steps.deps.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          dir=deps/build/TIFF
+          if [ "$RUNNER_OS" = macOS ]; then dir=deps/build/arm64/TIFF; fi
+          mkdir -p "$dir"
+          curl -fL --retry 3 -o "$dir/tiff-4.1.0.zip" https://ftp.osuosl.org/pub/osgeo/download/libtiff/tiff-4.1.0.zip || rm -f "$dir/tiff-4.1.0.zip"
       # Same commands as the stock build_deps.yml, arm64 only, with the pinned CMake.
       - name: Build macOS dependencies
         if: runner.os == 'macOS' && steps.deps.outputs.cache-hit != 'true'
@@ -91,7 +100,6 @@ jobs:
           brew uninstall --ignore-dependencies zstd
           ./BuildMac.sh -d -x -a arm64 -t 10.15 -1
           find deps/build/arm64 -mindepth 1 -maxdepth 1 ! -name BambuStudio_deps -exec rm -rf {} +
-          brew install zstd
       - name: Set up MSBuild
         if: runner.os == 'Windows'
         uses: microsoft/setup-msbuild@v2
@@ -114,6 +122,11 @@ jobs:
           path: ${{ matrix.deps_path }}
           key: tester-deps-${{ matrix.target }}-${{ steps.source.outputs.deps_tree }}
 
+      # After the cache is saved: Homebrew's own curl needs zstd, so this can fail. The app build does not need it.
+      - name: Put Homebrew zstd back
+        if: runner.os == 'macOS' && steps.deps.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: brew install zstd
       - name: Build and package macOS application
         if: runner.os == 'macOS'
         shell: bash
