@@ -136,6 +136,63 @@ jobs:
           app="build/arm64/BambuStudio/BambuStudio.app"
           mkdir -p packages
           ditto -c -k --sequesterRsrc --keepParent "$app" "packages/BambuStudio-$TARGET.zip"
+      # Signing runs only for a pull request from a branch of this repository.
+      - name: Sign the Mac app with Developer ID
+        if: runner.os == 'macOS' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+        run: |
+          app=build/arm64/BambuStudio/BambuStudio.app
+          keychain="$RUNNER_TEMP/tester-signing.keychain-db"
+          p12="$RUNNER_TEMP/tester-signing.p12"
+          keychain_password=$(openssl rand -hex 32)
+          umask 077
+          trap 'rm -f "$p12"; security delete-keychain "$keychain" >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$MACOS_CERTIFICATE" | base64 -D > "$p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          # codesign looks up the matching private key in the user search list.
+          security list-keychains -d user -s "$keychain"
+          security import "$p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PWD" -T /usr/bin/codesign >/dev/null
+          rm "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/ {print $2}')
+          [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]
+          codesign --force --options runtime --timestamp --sign "$identity" --entitlements src/platform/osx/entitlements.plist "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+      # Replaces the unsigned ZIP only when Apple accepts the app.
+      - name: Notarize and staple the Mac app
+        if: runner.os == 'macOS' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          app=build/arm64/BambuStudio/BambuStudio.app
+          zip="$RUNNER_TEMP/notary-input.zip"
+          ditto -c -k --keepParent "$app" "$zip"
+          auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
+          response="$RUNNER_TEMP/notary-response.json"
+          xcrun notarytool submit "$zip" "${auth[@]}" --wait --timeout 45m --output-format json > "$response"
+          if ! jq -e '.status == "Accepted"' "$response"; then
+            xcrun notarytool log "$(jq -er .id "$response")" "${auth[@]}"
+            exit 1
+          fi
+          xcrun stapler staple "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarized.zip"
+          mv "$RUNNER_TEMP/notarized.zip" "packages/BambuStudio-$TARGET.zip"
+          mkdir mac-gatekeeper
+          ditto -x -k "packages/BambuStudio-$TARGET.zip" mac-gatekeeper
+          final=mac-gatekeeper/BambuStudio.app
+          codesign --verify --deep --strict --verbose=2 "$final"
+          xcrun stapler validate "$final"
+          xattr -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");TesterBuild;" "$final"
+          spctl --assess --type execute --verbose=4 "$final" 2>&1 | tee "$RUNNER_TEMP/gatekeeper.txt"
+          grep -F 'source=Notarized Developer ID' "$RUNNER_TEMP/gatekeeper.txt"
       - name: Build and package Windows application
         if: runner.os == 'Windows'
         shell: pwsh
@@ -163,8 +220,10 @@ jobs:
           & "C:/Program Files/7-Zip/7z.exe" a -tzip "packages/BambuStudio-$env:TARGET.zip" install-dir
           exit $LASTEXITCODE
 
+      # Runs after a failed signing step too, so testers still get the unsigned package.
       - name: Upload desktop package
         id: upload
+        if: ${{ !cancelled() && hashFiles('packages/*') != '' }}
         uses: actions/upload-artifact@v6
         with:
           name: BambuStudio-${{ matrix.target }}-${{ env.SOURCE_SHA }}
