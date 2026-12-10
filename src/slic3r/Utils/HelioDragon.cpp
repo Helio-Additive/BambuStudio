@@ -3109,6 +3109,11 @@ void HelioBackgroundProcess::save_downloaded_gcodes_and_load_preview(
                 if (was_canceled() || !is_action_current(action_generation))
                     break;
 
+                // A failed write on this computer is not a Helio server fault: say so, without the HTTP status.
+                if (response_error.find("HTTP response file") != std::string::npos ||
+                    response_error.find("HTTP response to file") != std::string::npos)
+                    response_error = _u8L("Could not save the file on this computer. Please check whether there is enough disk space.");
+
                 if (inactivity_timeout)
                     response_error = (boost::format("No download progress for %1% seconds") % HELIO_DOWNLOAD_INACTIVITY_TIMEOUT_SECONDS).str();
                 else if (response_status == 0 && response_error.empty())

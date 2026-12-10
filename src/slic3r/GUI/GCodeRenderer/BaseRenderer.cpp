@@ -4659,9 +4659,10 @@ namespace Slic3r
                     case EViewType::WarpageLayerShrinkage:
                     {
                         const float value = m_curr_move.warpage_values()[warpage_index(view_type)];
-                        if (std::isfinite(value)) sprintf(buf, "%.4f", value);
-                        else sprintf(buf, "%s", _u8L("N/A").c_str());
-                        imgui.text(buf);
+                        const std::string label = ImGui::ColorMarkerStart + get_view_type_string(view_type) + ": " + ImGui::ColorMarkerEnd;
+                        if (std::isfinite(value)) sprintf(buf, "%s%.4f", label.c_str(), value);
+                        else sprintf(buf, "%s%s", label.c_str(), _u8L("N/A").c_str());
+                        draw_field(buf);
                         break;
                     }
                     case EViewType::ThermalIndexMin:
