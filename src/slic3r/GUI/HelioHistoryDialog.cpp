@@ -747,10 +747,15 @@ void HelioHistoryDialog::on_download_gcode(const std::string& gcode_url, const s
         return;
     }
 
+    // Open in the folder the user chose last time, if it still exists.
+    wxString start_dir = from_u8(wxGetApp().app_config->get("helio_history_download_dir"));
+    if (start_dir.empty() || !wxDirExists(start_dir))
+        start_dir = wxStandardPaths::Get().GetDocumentsDir();
+
     // Show file save dialog
     wxFileDialog save_dialog(this,
         for_print ? _L("Save Print G-code") : _L("Save Preview G-code"),
-        wxStandardPaths::Get().GetDocumentsDir(),
+        start_dir,
         wxString(run_name) + (for_print ? "_print.gcode" : "_preview.gcode"),
         "GCode files (*.gcode)|*.gcode",
         wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
@@ -758,6 +763,7 @@ void HelioHistoryDialog::on_download_gcode(const std::string& gcode_url, const s
     if (save_dialog.ShowModal() == wxID_CANCEL) {
         return;
     }
+    wxGetApp().app_config->set("helio_history_download_dir", into_u8(save_dialog.GetDirectory()));
 
     std::string save_path = save_dialog.GetPath().ToStdString();
 
