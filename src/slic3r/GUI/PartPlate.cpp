@@ -2928,6 +2928,11 @@ void PartPlate::set_print(PrintBase* print, GCodeResult* result, int index)
 std::string PartPlate::get_gcode_filename()
 {
 	if (is_slice_result_valid() && get_slice_result()) {
+        const auto* result = m_helio_result_staged ? m_previous_helio_result.get() : m_helio_result.get();
+        if (result && result->is_valid && !result->printable_gcode_path.empty())
+            return result->printable_gcode_path;
+		if (!m_preview_gcode_path_from_3mf.empty() && m_gcode_result->filename == m_preview_gcode_path_from_3mf)
+            return m_gcode_path_from_3mf;
 		return m_gcode_result->filename;
 	}
 	return "";
@@ -2937,9 +2942,10 @@ bool PartPlate::is_valid_gcode_file()
 {
 	if (get_gcode_filename().empty())
 		return false;
-	boost::filesystem::path gcode_file(m_gcode_result->filename);
+	const std::string printable_filename = get_gcode_filename();
+	boost::filesystem::path gcode_file(printable_filename);
 	if (!boost::filesystem::exists(gcode_file)) {
-		BOOST_LOG_TRIVIAL(info) << "invalid gcode file, file is missing, file = " << m_gcode_result->filename;
+		BOOST_LOG_TRIVIAL(info) << "invalid gcode file, file is missing, file = " << printable_filename;
 		return false;
 	}
 	return true;
@@ -3930,6 +3936,25 @@ void PartPlate::set_helio_result(const HelioPlateResult& result)
         m_helio_result = std::make_unique<HelioPlateResult>();
     }
     *m_helio_result = result;
+    m_previous_helio_result.reset();
+    m_helio_result_staged = false;
+}
+
+void PartPlate::stage_helio_result(const HelioPlateResult& result)
+{
+    if (!m_helio_result_staged)
+        m_previous_helio_result = m_helio_result ? std::make_unique<HelioPlateResult>(*m_helio_result) : nullptr;
+    m_helio_result = std::make_unique<HelioPlateResult>(result);
+    m_helio_result_staged = true;
+}
+
+void PartPlate::restore_staged_helio_result()
+{
+    if (!m_helio_result_staged)
+        return;
+
+    m_helio_result = std::move(m_previous_helio_result);
+    m_helio_result_staged = false;
 }
 
 void PartPlate::clear_helio_result()
@@ -3937,6 +3962,8 @@ void PartPlate::clear_helio_result()
     if (m_helio_result) {
         m_helio_result->clear();
     }
+    m_previous_helio_result.reset();
+    m_helio_result_staged = false;
 }
 
 bool PartPlate::has_helio_result() const
@@ -7536,7 +7563,9 @@ int PartPlateList::store_to_3mf_structure(PlateDataPtrs& plate_data_list, bool w
 					//	plate_data_item->pattern_file = "valid_pattern";
 					if (m_plate_list[i]->cali_bboxes_data.is_valid())
 						plate_data_item->pattern_bbox_file = "valid_pattern_bbox";
-					plate_data_item->gcode_file       = m_plate_list[i]->m_gcode_result->filename;
+					plate_data_item->gcode_file       = m_plate_list[i]->get_gcode_filename();
+                    if (plate_data_item->gcode_file != m_plate_list[i]->m_gcode_result->filename)
+                        plate_data_item->preview_gcode_file = m_plate_list[i]->m_gcode_result->filename;
 					plate_data_item->is_sliced_valid  = true;
 					plate_data_item->gcode_prediction = std::to_string(
 						(int) m_plate_list[i]->get_slice_result()->print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time);
@@ -7669,6 +7698,7 @@ int PartPlateList::load_from_3mf_structure(PlateDataPtrs& plate_data_list, int f
 			m_plate_list[index]->obj_to_instance_set.insert(std::pair(it->first, it->second));*/
 		if (!plate_data_list[i]->gcode_file.empty()) {
 			m_plate_list[index]->m_gcode_path_from_3mf = plate_data_list[i]->gcode_file;
+            m_plate_list[index]->m_preview_gcode_path_from_3mf = plate_data_list[i]->preview_gcode_file;
 		}
 		GCodeResult* gcode_result = nullptr;
 		PrintBase* fff_print = nullptr;
@@ -7829,8 +7859,18 @@ int PartPlateList::load_gcode_files()
 			//print_volume.min(2) = -1e10;
 			m_model->update_print_volume_state({m_plate_list[i]->get_shape(), (double)this->m_plate_height, m_plate_list[i]->get_extruder_areas(), m_plate_list[i]->get_extruder_heights() });
 
-			if (!m_plate_list[i]->load_gcode_from_file(m_plate_list[i]->m_gcode_path_from_3mf))
+            // Only enable preview when the printable payload exists as well.
+            const auto& preview_path = m_plate_list[i]->m_preview_gcode_path_from_3mf;
+            const bool use_preview = !preview_path.empty() && boost::filesystem::exists(preview_path) &&
+                boost::filesystem::exists(m_plate_list[i]->m_gcode_path_from_3mf);
+            if (!use_preview)
+                m_plate_list[i]->m_preview_gcode_path_from_3mf.clear();
+            // As in OrcaSlicer, the printable file stays the plate's G-code path (a new slice
+            // overwrites it); the preview is only what the viewer parses.
+            if (!m_plate_list[i]->load_gcode_from_file(m_plate_list[i]->m_gcode_path_from_3mf))
 				ret ++;
+            if (use_preview)
+                m_plate_list[i]->m_gcode_result->filename = preview_path;
 		}
 	}
 
