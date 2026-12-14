@@ -19552,7 +19552,7 @@ void Plater::priv::on_helio_processing_complete(HelioCompletionEvent &a)
     }
     plate->set_helio_result(result);
     this->update();
-    if (a.action == 1) {
+    if (a.action == 1 && !skip_helio_results_for_open_modal()) {
         HelioRatingDialog dlg(nullptr, original_time, result.optimized_print_time_seconds,
                              a.quality_mean_improvement, a.quality_std_improvement);
         dlg.ShowModal();

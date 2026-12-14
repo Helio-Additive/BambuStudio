@@ -2790,7 +2790,7 @@ void HelioBackgroundProcess::create_simulation_step(HelioQuery::CreateGCodeResul
                         // Capture roles_times for calculating optimizable sections
                         auto roles_times = m_source_roles_times;
                         GUI::wxGetApp().plater()->CallAfter([process = this, generation = helio_worker_generation, sim_result, original_time_seconds, roles_times]() {
-                            if (!process->is_action_for_current_slice(generation)) {
+                            if (!process->is_action_for_current_slice(generation) || GUI::skip_helio_results_for_open_modal()) {
                                 return;
                             }
                             GUI::HelioSimulationResultsDialog results_dlg(nullptr, sim_result, original_time_seconds, roles_times);

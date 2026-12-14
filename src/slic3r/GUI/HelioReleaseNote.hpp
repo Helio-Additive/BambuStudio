@@ -347,6 +347,11 @@ private:
     void create_fix_suggestions_section(wxBoxSizer* parent_sizer, const HelioInputDialogTheme& theme);
 };
 
+// True when another modal dialog is running. The automatic Helio results dialog must not
+// be opened then: it would start a nested modal loop that can sit behind the open dialog
+// and leave the app unclickable (#196). Pushes a hint to use "View Summary" instead.
+bool skip_helio_results_for_open_modal();
+
 }} // namespace Slic3r::GUI
 
 #endif
