@@ -2429,7 +2429,8 @@ void HelioInputDialog::update_action(int action)
                 auto edited_preset = wxGetApp().preset_bundle->prints.get_edited_preset().config;
                 layer_height = edited_preset.option<ConfigOptionFloat>("layer_height")->value;
             }
-            if (layer_height < 0.2) {
+            // Layer heights are differences of accumulated Z values, so a 0.2 layer can be 0.19999...
+            if (layer_height < 0.2 - EPSILON) {
                 only_advanced_settings = true;
                 use_advanced_settings = true;
                 m_combo_items["limits"]->SetSelection(LIMITS_SLICER_DEFAULT);
