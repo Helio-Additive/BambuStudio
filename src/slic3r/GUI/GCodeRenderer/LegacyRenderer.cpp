@@ -1806,19 +1806,11 @@ namespace Slic3r {
                         break;
                     }
                     // helio
-                    case EViewType::WarpageDisplacement:
-                    case EViewType::WarpageDispX:
-                    case EViewType::WarpageDispY:
-                    case EViewType::WarpageDispZ:
                     case EViewType::WarpageRisk:
-                    case EViewType::WarpageTIGradient:
-                    case EViewType::WarpageThermalStrain:
                     case EViewType::WarpageHullShrinkage:
-                    case EViewType::WarpageLayerShrinkage:
                     {
-                        const size_t index = warpage_index(m_view_type);
-                        const auto& range = m_p_extrusions->ranges.warpage[index];
-                        const float value = path.warpage[index];
+                        const auto& range = m_p_extrusions->ranges.warpage;
+                        const float value = path.warpage[warpage_index(m_view_type)];
                         color = std::isfinite(value) ? range.get_color_at(std::clamp(value, range.min, range.max)) : ColorRGBA::GRAY(); break;
                     }
                     case EViewType::ThermalIndexMin: { color = m_p_extrusions->ranges.thermal_index_min.get_color_at(path.thermal_index_min); break; }

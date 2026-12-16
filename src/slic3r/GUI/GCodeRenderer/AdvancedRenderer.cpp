@@ -138,15 +138,8 @@ namespace
         {
             return float(t_move.cp_color_id);
         }
-        case Slic3r::GUI::gcode::EViewType::WarpageDisplacement:
-        case Slic3r::GUI::gcode::EViewType::WarpageDispX:
-        case Slic3r::GUI::gcode::EViewType::WarpageDispY:
-        case Slic3r::GUI::gcode::EViewType::WarpageDispZ:
         case Slic3r::GUI::gcode::EViewType::WarpageRisk:
-        case Slic3r::GUI::gcode::EViewType::WarpageTIGradient:
-        case Slic3r::GUI::gcode::EViewType::WarpageThermalStrain:
         case Slic3r::GUI::gcode::EViewType::WarpageHullShrinkage:
-        case Slic3r::GUI::gcode::EViewType::WarpageLayerShrinkage:
             return t_move.warpage_values()[Slic3r::GUI::gcode::warpage_index(type)];
         case Slic3r::GUI::gcode::EViewType::Objects:
         {
@@ -1181,15 +1174,8 @@ namespace Slic3r
                     p_shader->set_uniform("s_color_range_texture", color_range_stage);
                     break;
                 }
-                case EViewType::WarpageDisplacement:
-                case EViewType::WarpageDispX:
-                case EViewType::WarpageDispY:
-                case EViewType::WarpageDispZ:
                 case EViewType::WarpageRisk:
-                case EViewType::WarpageTIGradient:
-                case EViewType::WarpageThermalStrain:
                 case EViewType::WarpageHullShrinkage:
-                case EViewType::WarpageLayerShrinkage:
                 {
                     const uint8_t color_range_stage = texture_stage;
                     bind_warpage_range_colors_texture(color_range_stage);
@@ -1471,16 +1457,9 @@ namespace Slic3r
                     return t_range;
                 }
                 // helio
-                case EViewType::WarpageDisplacement:
-                case EViewType::WarpageDispX:
-                case EViewType::WarpageDispY:
-                case EViewType::WarpageDispZ:
                 case EViewType::WarpageRisk:
-                case EViewType::WarpageTIGradient:
-                case EViewType::WarpageThermalStrain:
                 case EViewType::WarpageHullShrinkage:
-                case EViewType::WarpageLayerShrinkage:
-                    return m_p_extrusions->ranges.warpage[warpage_index(type)];
+                    return m_p_extrusions->ranges.warpage;
                 case Slic3r::GUI::gcode::EViewType::ThermalIndexMin:
                 {
                     return m_p_extrusions->ranges.thermal_index_min;
@@ -1589,8 +1568,8 @@ namespace Slic3r
 
             void AdvancedRenderer::bind_warpage_range_colors_texture(uint8_t stage)
             {
-                auto& texture = m_warpage_color_textures[warpage_index(m_view_type)];
-                const auto& palette = m_p_extrusions->ranges.warpage[warpage_index(m_view_type)].range_colors;
+                auto& texture = m_p_warpage_range_colors_texture;
+                const auto& palette = Warpage_Range_Colors;
                 const auto color_count = palette.size();
                 const uint32_t width = color_count;
                 const uint32_t height = 1;

@@ -1544,8 +1544,8 @@ void GCodeProcessorResult::reset() {
     //BBS: add mutex for protection of gcode result
     lock();
     is_helio_gcode = false;
-    warpage_wdm_p95 = NAN;
-    warpage_whs_p95 = NAN;
+    has_thermal_index = false;
+    has_warpage.fill(false);
 
     sliced_layer_count = 0;
     moves = std::vector<GCodeProcessorResult::MoveVertex>();
@@ -1582,8 +1582,8 @@ void GCodeProcessorResult::reset() {
     //BBS: add mutex for protection of gcode result
     lock();
     is_helio_gcode = false;
-    warpage_wdm_p95 = NAN;
-    warpage_whs_p95 = NAN;
+    has_thermal_index = false;
+    has_warpage.fill(false);
 
     sliced_layer_count = 0;
     moves.clear();
@@ -3153,7 +3153,7 @@ void GCodeProcessor::process_gcode_line(const GCodeReader::GCodeLine& line, bool
         standalone_comment.remove_prefix(comment_begin);
     const bool is_standalone_helio_comment = boost::starts_with(standalone_comment, ";helioadditive=");
     if (m_pending_helio_gcode_id && is_standalone_helio_comment) {
-        std::array<float, 9> warpage_fields{ NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN };
+        std::array<float, 2> warpage_fields{ NAN, NAN };
         if (parse_warpage_fields(standalone_comment.substr(sizeof(";helioadditive=") - 1), warpage_fields)) {
             m_is_helio_gcode = true;
             // calculate_time() may insert speed vertices while processing a move.
@@ -3164,15 +3164,11 @@ void GCodeProcessor::process_gcode_line(const GCodeReader::GCodeLine& line, bool
                  it->type != EMoveType::Color_change && it->type != EMoveType::Pause_Print &&
                  it->type != EMoveType::Custom_GCode; ++it) {
                 auto& move = *it;
-                if (!std::isnan(warpage_fields[0])) move.warpage_displacement    = warpage_fields[0];
-                if (!std::isnan(warpage_fields[1])) move.warpage_disp_x          = warpage_fields[1];
-                if (!std::isnan(warpage_fields[2])) move.warpage_disp_y          = warpage_fields[2];
-                if (!std::isnan(warpage_fields[3])) move.warpage_disp_z          = warpage_fields[3];
-                if (!std::isnan(warpage_fields[4])) move.warpage_risk            = warpage_fields[4];
-                if (!std::isnan(warpage_fields[5])) move.warpage_ti_gradient     = warpage_fields[5];
-                if (!std::isnan(warpage_fields[6])) move.warpage_thermal_strain  = warpage_fields[6];
-                if (!std::isnan(warpage_fields[7])) move.warpage_hull_shrinkage  = warpage_fields[7];
-                if (!std::isnan(warpage_fields[8])) move.warpage_layer_shrinkage = warpage_fields[8];
+                if (!std::isnan(warpage_fields[0])) move.warpage_risk           = warpage_fields[0];
+                if (!std::isnan(warpage_fields[1])) move.warpage_hull_shrinkage = warpage_fields[1];
+                if (move.type == EMoveType::Extrude)
+                    for (size_t i = 0; i < warpage_fields.size(); ++i)
+                        m_result.has_warpage[i] |= !std::isnan(warpage_fields[i]);
             }
         }
     }
@@ -3497,13 +3493,6 @@ bool GCodeProcessor::get_last_position_from_gcode(const std::string &gcode_str, 
 
 void GCodeProcessor::process_tags(const std::string_view comment, bool producers_enabled)
 {
-    auto parse_percentile = [comment](std::string_view prefix, float& value) {
-        if (!boost::starts_with(comment, prefix)) return false;
-        HelioMetadata::parse_percentile(comment.substr(prefix.size()), value);
-        return true;
-    };
-    if (parse_percentile(" WARPAGE_WDM_P95=", m_result.warpage_wdm_p95) ||
-        parse_percentile(" WARPAGE_WHS_P95=", m_result.warpage_whs_p95)) return;
     static ExtrusionRole prev_role;
     // producers tags
     if (producers_enabled && process_producers_tags(comment))
@@ -6374,13 +6363,6 @@ void GCodeProcessor::store_move_vertex(EMoveType type, EMovePathType path_type)
         m_thermal_index.mean,
         m_warpage_fields[0],
         m_warpage_fields[1],
-        m_warpage_fields[2],
-        m_warpage_fields[3],
-        m_warpage_fields[4],
-        m_warpage_fields[5],
-        m_warpage_fields[6],
-        m_warpage_fields[7],
-        m_warpage_fields[8],
         {0.f,0.f}, // prefix sum of move time to this move : set later
         //BBS: add plate's offset to the rendering vertices
         Vec3f(m_end_position[X] + m_x_offset, m_end_position[Y] + m_y_offset, m_processing_start_custom_gcode ? m_first_layer_height : m_end_position[Z]) + m_extruder_offsets[filament_id],
@@ -6391,6 +6373,13 @@ void GCodeProcessor::store_move_vertex(EMoveType type, EMovePathType path_type)
         m_pa_line_calibration,
         resolve_move_nozzle_id()
     });
+
+    if (type == EMoveType::Extrude) {
+        // Moves without a thermal index keep the parser's -200 sentinel.
+        m_result.has_thermal_index |= m_thermal_index.mean > -100.0f;
+        for (size_t i = 0; i < m_warpage_fields.size(); ++i)
+            m_result.has_warpage[i] |= !std::isnan(m_warpage_fields[i]);
+    }
 
     if (type == EMoveType::Seam) {
         m_seams_count++;

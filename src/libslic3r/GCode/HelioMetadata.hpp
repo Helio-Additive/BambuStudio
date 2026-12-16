@@ -10,9 +10,9 @@
 
 namespace Slic3r { namespace HelioMetadata {
 
-inline bool parse_warpage_fields(std::string_view fields, std::array<float, 9>& values)
+inline bool parse_warpage_fields(std::string_view fields, std::array<float, 2>& values)
 {
-    static constexpr std::array<std::string_view, 9> keys = { "wdm", "wdx", "wdy", "wdz", "wr", "wtg", "wts", "whs", "wls" };
+    static constexpr std::array<std::string_view, 2> keys = { "wr", "whs" };
     bool parsed = false;
 
     while (!fields.empty()) {
@@ -40,17 +40,6 @@ inline bool parse_warpage_fields(std::string_view fields, std::array<float, 9>& 
         fields.remove_prefix(delimiter + 1);
     }
     return parsed;
-}
-
-// Do not accept a numeric prefix of a malformed header value.
-inline bool parse_percentile(std::string_view number, float& value)
-{
-    float parsed;
-    const auto result = fast_float::from_chars(number.data(), number.data() + number.size(), parsed);
-    if (result.ec != std::errc() || result.ptr != number.data() + number.size() || !std::isfinite(parsed))
-        return false;
-    value = parsed;
-    return true;
 }
 
 }} // namespace Slic3r::HelioMetadata

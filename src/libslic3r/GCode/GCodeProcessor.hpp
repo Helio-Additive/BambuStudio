@@ -228,19 +228,9 @@ namespace Slic3r {
             float thermal_index_min{0.0f};
             float thermal_index_max{0.0f};
             float thermal_index_mean{0.0f};
-            float warpage_displacement{ NAN };
-            float warpage_disp_x{ NAN };
-            float warpage_disp_y{ NAN };
-            float warpage_disp_z{ NAN };
             float warpage_risk{ NAN };
-            float warpage_ti_gradient{ NAN };
-            float warpage_thermal_strain{ NAN };
             float warpage_hull_shrinkage{ NAN };
-            float warpage_layer_shrinkage{ NAN };
-            std::array<float, 9> warpage_values() const {
-                return { warpage_displacement, warpage_disp_x, warpage_disp_y, warpage_disp_z, warpage_risk, warpage_ti_gradient, warpage_thermal_strain, warpage_hull_shrinkage, warpage_layer_shrinkage };
-            }
-
+            std::array<float, 2> warpage_values() const { return { warpage_risk, warpage_hull_shrinkage }; }
 
             std::array<float, 2>time{ 0.f,0.f }; // prefix sum of time, assigned during finalize()
 
@@ -309,8 +299,9 @@ namespace Slic3r {
         bool support_traditional_timelapse{true};
         bool update_imgui_flag{false};
         bool is_helio_gcode{false};
-        float warpage_wdm_p95{NAN};
-        float warpage_whs_p95{NAN};
+        // Helio values found on the extrusions, recorded while parsing.
+        bool has_thermal_index{false};
+        std::array<bool, 2> has_warpage{}; // same order as MoveVertex::warpage_values()
         float printable_height;
         SettingsIds settings_ids;
         size_t filaments_count;
@@ -371,8 +362,8 @@ namespace Slic3r {
             support_material_on_wipe_tower = other.support_material_on_wipe_tower;
             update_imgui_flag         = other.update_imgui_flag;
             is_helio_gcode            = other.is_helio_gcode;
-            warpage_wdm_p95 = other.warpage_wdm_p95;
-            warpage_whs_p95 = other.warpage_whs_p95;
+            has_thermal_index         = other.has_thermal_index;
+            has_warpage               = other.has_warpage;
             long_retraction_when_cut = other.long_retraction_when_cut;
             timelapse_warning_code = other.timelapse_warning_code;
             support_traditional_timelapse = other.support_traditional_timelapse;
@@ -1269,7 +1260,7 @@ namespace Slic3r {
         ExtruderColors m_extruder_colors;
         ExtruderTemps m_extruder_temps;
         ThermalIndex m_thermal_index;
-        std::array<float, 9> m_warpage_fields{ NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN };
+        std::array<float, 2> m_warpage_fields{ NAN, NAN };
         std::optional<unsigned int> m_pending_helio_gcode_id;
         bool m_is_helio_gcode{false};
         int m_highest_bed_temp;
