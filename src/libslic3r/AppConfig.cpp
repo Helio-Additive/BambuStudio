@@ -429,6 +429,12 @@ void AppConfig::set_defaults()
         set("mouse_wheel", "0"); }
 
     // helio options
+    // Residual stress analysis is on by default. Same key and default as OrcaSlicer.
+    // Earlier tester builds wrote helio_warping_analysis_enabled = "false" on first
+    // run, so that key is no longer read.
+    if (get("helio_residual_stress_enabled").empty())
+        set_bool("helio_residual_stress_enabled", true);
+
     if (get("helio_enable").empty()) {
         set_bool("helio_enable", false);
     }
