@@ -1,65 +1,261 @@
-name: Build all
+name: Tester builds
 
+# Tester builds of the Helio parity branch. This file lives only on the build
+# branch. The app that is compiled is the pull request's base commit, untouched.
+# Do not merge the build branch.
 on:
-  push:
-    branches:
-     - master
-    paths:
-     - 'deps/**'
-     - 'src/**'
-     - '**/CMakeLists.txt'
-     - 'version.inc'
-     - 'bbl/**'
-     - 'resources/**'
-     - ".github/workflows/build_*.yml"
-
   pull_request:
-    branches:
-     - master
-    paths:
-     - 'deps/**'
-     - 'src/**'
-     - '**/CMakeLists.txt'
-     - 'version.inc'
-     - ".github/workflows/build_*.yml"
-     - 'BuildLinux.sh'
-     - 'build_win.bat'
-    
-  workflow_dispatch: # manual dispatch
-      inputs:
-        build-deps-only:
-            description: 'Only build dependencies (bypasses caching)'
-            type: boolean
-            default: false
+    branches: [helio/bambu-orca-parity]
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA in the Helio fork to compile and smoke-test
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: tester-builds-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  build_all:
-    name: Build All
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-          - os: ubuntu-24.04
-          - os: ubuntu-26.04
-          - os: windows-latest
-          - os: windows-11-arm
-            arch: arm64
-          - os: windows-11-arm
-            arch: arm64ec
-          - os: macos-15-intel
-            arch: x86_64
-          - os: macos-15
-            arch: arm64
-          - os: macos-26
-            arch: arm64
-    uses: ./.github/workflows/build_check_cache.yml
-    with:
-      os: ${{ matrix.os }}
-      arch: ${{ matrix.arch }}
-      build-deps-only: ${{ inputs.build-deps-only || false }}
-    secrets: inherit
+          # The runners' own CMake no longer builds the dependencies: Homebrew stopped
+          # serving the old formula the stock Mac job extracts, and CMake 4.5 on the
+          # Windows image rejects Boost 1.84's source_group call. Pin the versions the
+          # last good builds used.
+          - {target: macos-arm64, os: macos-15, cmake_pin: '3.31.0.1', cmake_version: '3.31.0', deps_path: deps/build/arm64/BambuStudio_deps}
+          - {target: windows-x64, os: windows-latest, cmake_pin: '4.4.5', cmake_version: '4.4.5', deps_path: deps/build/BambuStudio_dep}
+    env:
+      TARGET: ${{ matrix.target }}
+      CMAKE_PIN: ${{ matrix.cmake_pin }}
+      CMAKE_VERSION_EXPECTED: ${{ matrix.cmake_version }}
+      SOURCE_SHA: ${{ github.event.pull_request.base.sha || inputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          lfs: true
+          persist-credentials: false
+      - name: Verify candidate commit
+        id: source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          # Key the dependency cache on the recipes as committed, not on build output.
+          echo "deps_tree=$(git rev-parse HEAD:deps)" >> "$GITHUB_OUTPUT"
+          echo "Candidate commit: $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install pinned CMake on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cmake-venv"
+          "$RUNNER_TEMP/cmake-venv/bin/pip" install "cmake==$CMAKE_PIN"
+          echo "$RUNNER_TEMP/cmake-venv/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+      - name: Install pinned CMake on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP\cmake-venv"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\cmake-venv\Scripts\pip.exe" install "cmake==$env:CMAKE_PIN"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP\cmake-venv\Scripts" | Out-File -Append -FilePath $env:GITHUB_PATH -Encoding utf8
+      - name: Check the CMake version in use
+        shell: bash
+        run: cmake --version | head -1 | grep -F "cmake version $CMAKE_VERSION_EXPECTED"
+
+      - name: Restore dependency cache
+        id: deps
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ matrix.deps_path }}
+          key: tester-deps-${{ matrix.target }}-${{ steps.source.outputs.deps_tree }}
+      # download.osgeo.org is unreliable. Put the same file in place from a mirror; the dependency build still checks its SHA-256.
+      - name: Fetch the libtiff source from a mirror
+        if: steps.deps.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          dir=deps/build/TIFF
+          if [ "$RUNNER_OS" = macOS ]; then dir=deps/build/arm64/TIFF; fi
+          mkdir -p "$dir"
+          curl -fL --retry 3 -o "$dir/tiff-4.1.0.zip" https://ftp.osuosl.org/pub/osgeo/download/libtiff/tiff-4.1.0.zip || rm -f "$dir/tiff-4.1.0.zip"
+      # Same commands as the stock build_deps.yml, arm64 only, with the pinned CMake.
+      - name: Build macOS dependencies
+        if: runner.os == 'macOS' && steps.deps.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          brew install automake texinfo nasm yasm x264
+          brew uninstall --ignore-dependencies zstd
+          ./BuildMac.sh -d -x -a arm64 -t 10.15 -1
+          find deps/build/arm64 -mindepth 1 -maxdepth 1 ! -name BambuStudio_deps -exec rm -rf {} +
+      - name: Set up MSBuild
+        if: runner.os == 'Windows'
+        uses: microsoft/setup-msbuild@v2
+      - name: Build Windows dependencies
+        if: runner.os == 'Windows' && steps.deps.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          choco install strawberryperl pkgconfiglite -y
+          New-Item -ItemType Directory -Force deps/build/BambuStudio_dep | Out-Null
+          Set-Location deps/build
+          cmake ../ -G "Visual Studio 18 2026" -A x64 -DDESTDIR="./BambuStudio_dep" -DCMAKE_BUILD_TYPE=Release -DDEP_DEBUG=OFF
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          msbuild /m ALL_BUILD.vcxproj
+          exit $LASTEXITCODE
+      # Saved here, not at the end of the job, so a failed app build does not cost a dependency rebuild.
+      - name: Save dependency cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ matrix.deps_path }}
+          key: tester-deps-${{ matrix.target }}-${{ steps.source.outputs.deps_tree }}
+
+      # After the cache is saved: Homebrew's own curl needs zstd, so this can fail. The app build does not need it.
+      - name: Put Homebrew zstd back
+        if: runner.os == 'macOS' && steps.deps.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: brew install zstd
+      - name: Build and package macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install automake texinfo
+          CMAKE_BUILD_PARALLEL_LEVEL=3 ./BuildMac.sh -s -x -a arm64 -t 10.15
+          app="build/arm64/BambuStudio/BambuStudio.app"
+          mkdir -p packages
+          ditto -c -k --sequesterRsrc --keepParent "$app" "packages/BambuStudio-$TARGET.zip"
+      # Signing runs only for a pull request from a branch of this repository.
+      - name: Sign the Mac app with Developer ID
+        if: runner.os == 'macOS' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+        run: |
+          app=build/arm64/BambuStudio/BambuStudio.app
+          keychain="$RUNNER_TEMP/tester-signing.keychain-db"
+          p12="$RUNNER_TEMP/tester-signing.p12"
+          keychain_password=$(openssl rand -hex 32)
+          umask 077
+          trap 'rm -f "$p12"; security delete-keychain "$keychain" >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$MACOS_CERTIFICATE" | base64 -D > "$p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          # codesign looks up the matching private key in the user search list.
+          security list-keychains -d user -s "$keychain"
+          security import "$p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PWD" -T /usr/bin/codesign >/dev/null
+          rm "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/ {print $2}')
+          [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]
+          codesign --force --options runtime --timestamp --sign "$identity" --entitlements src/platform/osx/entitlements.plist "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+      # Replaces the unsigned ZIP only when Apple accepts the app.
+      - name: Notarize and staple the Mac app
+        if: runner.os == 'macOS' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          app=build/arm64/BambuStudio/BambuStudio.app
+          zip="$RUNNER_TEMP/notary-input.zip"
+          ditto -c -k --keepParent "$app" "$zip"
+          auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
+          response="$RUNNER_TEMP/notary-response.json"
+          xcrun notarytool submit "$zip" "${auth[@]}" --wait --timeout 45m --output-format json > "$response"
+          if ! jq -e '.status == "Accepted"' "$response"; then
+            xcrun notarytool log "$(jq -er .id "$response")" "${auth[@]}"
+            exit 1
+          fi
+          xcrun stapler staple "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarized.zip"
+          mv "$RUNNER_TEMP/notarized.zip" "packages/BambuStudio-$TARGET.zip"
+          mkdir mac-gatekeeper
+          ditto -x -k "packages/BambuStudio-$TARGET.zip" mac-gatekeeper
+          final=mac-gatekeeper/BambuStudio.app
+          codesign --verify --deep --strict --verbose=2 "$final"
+          xcrun stapler validate "$final"
+          xattr -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");TesterBuild;" "$final"
+          spctl --assess --type execute --verbose=4 "$final" 2>&1 | tee "$RUNNER_TEMP/gatekeeper.txt"
+          grep -F 'source=Notarized Developer ID' "$RUNNER_TEMP/gatekeeper.txt"
+      - name: Build and package Windows application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis pkgconfiglite -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $pkg = Get-ChildItem "$env:ChocolateyInstall/lib/pkgconfiglite" -Filter pkg-config.exe -Recurse -File | Select-Object -First 1
+          if (!$pkg) { throw "Missing pkgconfiglite" }
+          # Stage the exact Node archive used by DeviceWeb before configuring CMake.
+          $cache = Join-Path (Split-Path $PWD.Path) "node-cache"
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP "node-v22.22.2-win-x64.zip"
+          Invoke-WebRequest https://nodejs.org/dist/v22.22.2/node-v22.22.2-win-x64.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "7c93e9d92bf68c07182b471aa187e35ee6cd08ef0f24ab060dfff605fcc1c57c") { throw "Node checksum mismatch" }
+          tar -xf $zip -C $cache
+          if ($LASTEXITCODE -or !(Test-Path "$cache/node-v22.22.2-win-x64/node.exe")) { throw "Node extraction failed" }
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/Include" -Directory |
+            Where-Object { $_.Name -match '^10\.' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$sdk) { throw "Missing Windows 10 SDK" }
+          cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 "-DCMAKE_PREFIX_PATH=$pwd/deps/build/BambuStudio_dep/usr/local" "-DCMAKE_INSTALL_PREFIX=$pwd/install-dir" "-DWIN10SDK_PATH=$($sdk.FullName)" "-DPKG_CONFIG_EXECUTABLE=$($pkg.FullName)"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --target install --config Release -- -m
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force packages | Out-Null
+          & "C:/Program Files/7-Zip/7z.exe" a -tzip "packages/BambuStudio-$env:TARGET.zip" install-dir
+          exit $LASTEXITCODE
+
+      # Runs after a failed signing step too, so testers still get the unsigned package.
+      - name: Upload desktop package
+        id: upload
+        if: ${{ !cancelled() && hashFiles('packages/*') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: BambuStudio-${{ matrix.target }}-${{ env.SOURCE_SHA }}
+          path: packages/
+          if-no-files-found: error
+      - name: Run Helio regression tests
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # The standalone project does not inherit the desktop project's MSVC encoding.
+            export CL=-utf-8
+            export CMAKE_GENERATOR_PLATFORM=x64
+          fi
+          cmake -S tests/helio -B helio-tests
+          cmake --build helio-tests --config Release
+          ctest --test-dir helio-tests -C Release --output-on-failure
+      - name: Smoke-test packaged macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir smoke
+          cd smoke
+          ditto -x -k "../packages/BambuStudio-$TARGET.zip" .
+          ./BambuStudio.app/Contents/MacOS/BambuStudio --help > help.txt
+          grep -F 'Usage: bambu-studio' help.txt
+      - name: Smoke-test packaged Windows application
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.upload.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          & "C:/Program Files/7-Zip/7z.exe" x "packages/BambuStudio-$env:TARGET.zip" -osmoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = Resolve-Path smoke/install-dir/bambu-studio.exe
+          $process = Start-Process -FilePath $app -ArgumentList '--help' -PassThru
+          if (!$process.WaitForExit(120000)) { $process.Kill(); throw "Application help timed out" }
+          if ($process.ExitCode -ne 0) { throw "Application exited with $($process.ExitCode)" }
